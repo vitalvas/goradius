@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/vitalvas/goradius/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+### Features
+
+* complete IANA radius-types support and RFC TLV/EVS rules ([88fe958](https://github.com/vitalvas/goradius/commit/88fe9584e102e584b6dd752318dcab236cf852aa))
+
+
+### Bug Fixes
+
+* correct docs and middleware order comments, use exported constants ([55145cb](https://github.com/vitalvas/goradius/commit/55145cbd4d0d944cae8d5f0e4447620c63709762))
+
 ## [0.7.0](https://github.com/vitalvas/goradius/compare/v0.6.1...v0.7.0) (2026-11-09)
 
 
