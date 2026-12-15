@@ -167,8 +167,9 @@ func (s *Server) Close() error {
 	return firstErr
 }
 
-// Use adds middleware to the server
-// Middlewares are applied in the order they are added
+// Use adds middleware to the server. Middlewares run in the order they are
+// added: the first added is the outermost, seeing the request first and the
+// response last.
 func (s *Server) Use(middleware Middleware) {
 	s.mu.Lock()
 	s.middlewares = append(s.middlewares, middleware)
@@ -183,7 +184,7 @@ func (s *Server) buildHandler() Handler {
 
 	handler := s.handler
 
-	// Apply middlewares in reverse order (last added is outermost)
+	// Wrap in reverse order so the first middleware added is the outermost
 	for _, middleware := range slices.Backward(middlewares) {
 		handler = middleware(handler)
 	}

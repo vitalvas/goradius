@@ -2,7 +2,8 @@
 
 Go library for RADIUS servers and clients
 (RFC 2865, RFC 2866, RFC 2868, RFC 2869, RFC 3162,
-RFC 5176, RFC 6613, RFC 6614, RFC 6929).
+RFC 3575, RFC 5176, RFC 5997, RFC 6613, RFC 6614,
+RFC 6929, RFC 7930, RFC 8044, RFC 8045, RFC 8658).
 
 ## Features
 
@@ -18,7 +19,8 @@ RFC 5176, RFC 6613, RFC 6614, RFC 6929).
 - Vendor-Specific Attributes (VSA) and tagged
   attributes (RFC 2868)
 - IPv6 attributes: ipv6addr, ipv6prefix, and
-  interface-id types (RFC 3162)
+  interface-id types (RFC 3162), plus ipv4prefix
+  and concat (RFC 8044)
 - Complex attribute types: TLV, struct, and RFC 6929
   extended / long-extended / vendor-specific (EVS)
   attributes

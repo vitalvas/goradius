@@ -39,7 +39,7 @@ defer cl.Close()
 | `WithTransport(t)` | `TransportUDP` | `TransportUDP`, `TransportTCP`, or `TransportTLS` |
 | `WithTLSConfig(cfg)` | none | TLS configuration, required with `TransportTLS` |
 | `WithClientUseMessageAuthenticator(b)` | `true` | Add Message-Authenticator to every request |
-| `WithVerifyMessageAuthenticator(b)` | `true` | Require Message-Authenticator in replies to Access-Request and Status-Server |
+| `WithVerifyMessageAuthenticator(b)` | `true` | Require Message-Authenticator in replies to Access-Request |
 
 A dictionary is required to add attributes by name.
 Without one every request method fails when it tries
@@ -47,10 +47,16 @@ to add an attribute.
 
 ## Sending Requests
 
-Each request method takes a flat attribute map keyed
+Each request method takes an attribute map keyed
 by lowercase dictionary name, with the `name:tag`
 notation for tagged attributes, and returns the
-verified reply packet.
+verified reply packet. The client adds the map key by
+key with `AddAttributeByName`, not `SetAttributes`. A
+slice value adds one instance per element. A container
+takes a `map[string]any` or raw bytes under its own
+name; flat child keys are not supported here. The
+client has no Status-Server method and does not send
+Status-Server itself.
 
 ### Access-Request
 
@@ -70,8 +76,10 @@ case goradius.CodeAccessAccept:
         log.Println(msg.String())
     }
 case goradius.CodeAccessChallenge:
-    state := resp.GetAttribute("state")
-    // continue the exchange with the returned state
+    for _, s := range resp.GetAttribute("state") {
+        // send s.Value back in the next Access-Request
+        log.Printf("challenge state %x", s.Value)
+    }
 case goradius.CodeAccessReject:
     log.Println("rejected")
 }
@@ -158,7 +166,7 @@ such as MPPE keys decrypt transparently:
 ```go
 keys := resp.GetAttribute("ms-mppe-send-key")
 if len(keys) > 0 {
-    sendKey := keys[0].Value // plaintext key bytes
+    log.Printf("send key: %x", keys[0].Value) // plaintext key bytes
 }
 
 for _, name := range resp.ListAttributes() {
@@ -176,14 +184,20 @@ API.
 Every candidate reply is checked before it is
 returned:
 
+- The response Code must be a reply (Access-Accept,
+  Access-Reject, Access-Challenge, Accounting-Response,
+  CoA and Disconnect ACK/NAK, Status-Client, or
+  Protocol-Error). Request codes and RFC 3575 codes are
+  rejected with `response code %s is not a reply`. A
+  Protocol-Error reply is returned like any other
+  reply, so check `resp.Code`.
 - The Identifier must match the request.
 - The Response Authenticator must match (RFC 2865
   Section 3).
 - A Message-Authenticator that is present is always
   verified (RFC 3579 Section 3.2). Its absence is an
-  error only for Access-Request and Status-Server
-  replies, and only while
-  `WithVerifyMessageAuthenticator` is on. Replies to
+  error only for Access-Request replies, and only
+  while `WithVerifyMessageAuthenticator` is on. Replies to
   Accounting, CoA, and Disconnect carry it optionally
   (RFC 2866, RFC 5176).
 

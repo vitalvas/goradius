@@ -169,11 +169,15 @@ zero value means unrestricted.
 
 The standard RFC attributes ship with masks transcribed from
 the RFC "Table of Attributes" sections (RFC 2865, 2866, 2868,
-2869, 3162, 4372, 4675, 4818, 4849, and 5176). Both the client
-and the server enforce the mask when adding attributes by
-name: an attribute not allowed in the packet type is silently
-skipped. Set the response code before adding attributes so
-the right mask applies:
+2869, 3162, 4372, 4675, 4818, 4849, and 5176). Vendor
+dictionaries carry masks too. The check is in
+`Packet.AddAttributeByName`, so it covers `SetAttributes`,
+`SetAttributesFromStrings`, the client methods, and the
+`Response` setters: an attribute not allowed in the packet
+type is silently skipped. Packet codes with no usage bit
+(Status-Server, Status-Client, Protocol-Error, and the RFC
+3575 codes) are never restricted. Set the response code
+before adding attributes so the right mask applies:
 
 ```go
 resp := goradius.NewResponse(req)
@@ -225,14 +229,16 @@ if exists {
 
 ```go
 // Lookup vendor by ID
-vendor, exists := dict.LookupVendorByID(4874)
+vendor, exists := dict.LookupVendorByID(
+    goradius.ERXVendorDefinition.ID,
+)
 if exists {
     fmt.Printf("Vendor: %s\n", vendor.Name)
 }
 
 // Lookup vendor attribute by IDs
 attr, exists := dict.LookupVendorAttributeByID(
-    4874, 1,
+    goradius.ERXVendorDefinition.ID, 1,
 )
 if exists {
     fmt.Printf(
@@ -309,27 +315,29 @@ req.AddAttributeByName(
     "framed-ip-address", "192.0.2.11",
 )
 
-// Add vendor attribute by name
-req.AddAttributeByName(
+// Add vendor attribute by name; erx-primary-dns is
+// only allowed in an Access-Accept
+resp := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessAccept, 1, dict,
+)
+resp.AddAttributeByName(
     "erx-primary-dns", "8.8.8.8",
 )
 ```
 
 ### Adding Attributes with Encryption
 
+Encryption is transparent. Set the shared secret on
+the packet and add the attribute by name:
+
 ```go
-secret := []byte("testing123")
-authenticator := req.Authenticator
-
-// Add encrypted password
-req.AddAttributeByNameWithSecret(
-    "user-password", "secret123",
-    secret, authenticator,
-)
-
-// The library handles encryption based on
-// the attribute definition
+req.Secret = []byte("testing123")
+req.AddAttributeByName("user-password", "secret123")
 ```
+
+The value is encrypted on `Encode` with the packet's
+authenticator, based on the attribute definition. See
+[packets.md](packets.md).
 
 ### Working with Enumerated Values
 
@@ -338,6 +346,7 @@ req.AddAttributeByNameWithSecret(
 // the dictionary, you can use the string name
 // instead of numeric value. Value names must
 // be lowercase, like attribute names.
+dict := goradius.NewDictionary()
 attr := &goradius.AttributeDefinition{
     ID:       6,
     Name:     "service-type",
@@ -353,8 +362,12 @@ err := dict.AddStandardAttributes(
     []*goradius.AttributeDefinition{attr},
 )
 if err != nil {
-    return err
+    log.Fatal(err)
 }
+
+req := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessRequest, 1, dict,
+)
 
 // Use enumerated value by name
 req.AddAttributeByName(
@@ -364,6 +377,12 @@ req.AddAttributeByName(
 // Decoding maps the number back to its name
 req.GetAttribute("service-type")[0].String() // "login-user"
 ```
+
+A fresh `NewDictionary()` has no attributes, so the
+definition does not collide with the built-in
+`service-type`. Adding a definition whose ID or name is
+already present is a duplicate error. The attribute has
+no usage mask, so it is allowed in every packet code.
 
 The built-in dictionary names the values IANA has
 assigned, including newer ones such as `nas-port-type`
@@ -375,6 +394,10 @@ assigned, including newer ones such as `nas-port-type`
 ### Defining Vendor Attributes
 
 ```go
+// An empty dictionary: the built-in ERX vendor (4874)
+// is already present in NewDefault()
+dict := goradius.NewDictionary()
+
 // Define vendor with attributes
 vendor := &goradius.VendorDefinition{
     ID:          4874,
@@ -395,7 +418,9 @@ vendor := &goradius.VendorDefinition{
 }
 
 // Add vendor to dictionary
-dict.AddVendor(vendor)
+if err := dict.AddVendor(vendor); err != nil {
+    log.Fatal(err)
+}
 ```
 
 ### Vendor Header Format
@@ -429,28 +454,32 @@ The recommended approach is to use the dictionary API
 which handles VSA encoding automatically:
 
 ```go
+// The ERX attributes below are allowed in an Access-Accept
+resp := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessAccept, 1, dict,
+)
+
 // Add vendor attribute by name
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-primary-dns", "8.8.8.8",
 )
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-secondary-dns", "8.8.4.4",
 )
 
 // Add tagged vendor attribute using colon notation
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-service-activate:1", "ipoe-parking",
 )
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-service-activate:3",
     "svc-ipoe-policer(52428800, 52428800)",
 )
-
-// The library automatically:
-// - Looks up the vendor ID from the dictionary
-// - Encodes the VSA with the proper structure
-// - Handles tagging if the attribute supports it
 ```
+
+The library looks up the vendor ID from the dictionary,
+encodes the VSA with the proper structure, and handles
+tagging if the attribute supports it.
 
 ### Retrieving VSAs from Packets
 
@@ -459,7 +488,7 @@ vendor attributes:
 
 ```go
 // Get vendor attribute by name
-dnsValues := req.GetAttribute("erx-primary-dns")
+dnsValues := resp.GetAttribute("erx-primary-dns")
 if len(dnsValues) > 0 {
     fmt.Printf(
         "Primary DNS: %s\n",
@@ -468,7 +497,7 @@ if len(dnsValues) > 0 {
 }
 
 // Get all vendor attributes (including tagged ones)
-services := req.GetAttribute(
+services := resp.GetAttribute(
     "erx-service-activate",
 )
 for _, svc := range services {
@@ -496,7 +525,10 @@ and `GetAttributeString` joins the instances back together in
 packet order, stripping the markers:
 
 ```go
-req.AddAttributeByName("juniper-user-permissions", longPermissions)
+resp := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessAccept, 1, dict,
+)
+resp.AddAttributeByName("juniper-user-permissions", longPermissions)
 // produces as many instances as needed
 
 permissions := resp.GetAttributeString("juniper-user-permissions")
@@ -531,7 +563,7 @@ Define the children on the parent attribute and pass a
 `map[string]any` keyed by child name:
 
 ```go
-dict.AddVendor(&goradius.VendorDefinition{
+err := dict.AddVendor(&goradius.VendorDefinition{
     ID:   9,
     Name: "cisco",
     Attributes: []*goradius.AttributeDefinition{
@@ -546,12 +578,18 @@ dict.AddVendor(&goradius.VendorDefinition{
         },
     },
 })
+if err != nil {
+    return err
+}
 
 // Add a TLV value (encoded inside a VSA for Cisco)
-req.AddAttributeByName("cisco-example-tlv", map[string]any{
+err = req.AddAttributeByName("cisco-example-tlv", map[string]any{
     "tlv-name":  "svc",
     "tlv-count": uint32(5),
 })
+if err != nil {
+    return err
+}
 
 // Read it back and decode the children
 for _, v := range req.GetAttribute("cisco-example-tlv") {
@@ -570,9 +608,9 @@ or as a `[]any` of raw bytes when the ID repeats.
 unknown children included, can be sent again:
 
 ```go
-children, err := attrs[0].Children()
+children, err := req.GetAttribute("cisco-example-tlv")[0].Children()
 // children["99"] == []byte{0xaa, 0xbb}
-err = resp.AddAttributeByName("cisco-tlv-example", children)
+err = resp.AddAttributeByName("cisco-example-tlv", children)
 ```
 
 #### Repeated and nested children
@@ -699,7 +737,10 @@ err := resp.SetAttributes(map[string][]any{
 
 When an IANA TLV attribute is missing a sub-TLV its RFC
 makes mandatory, sending it fails. The check runs on what
-would go on the wire, after empty values are dropped:
+would go on the wire, after empty values are dropped. The
+rules apply to TLVs that have something to send: a TLV
+whose children are all empty is omitted without error.
+The rules are not checked on decode. They are:
 
 - `ip-port-limit-info`: IP-Port-Limit (RFC 8045 Section
   3.1.1).
@@ -729,17 +770,21 @@ err := resp.AddAttributeByName("ip-port-range", map[string]any{
 // "ip-port-range-ip-port-range-end"
 ```
 
-Raw bytes given for the whole attribute, as a flat copy
-does, are sent unchanged, so a received attribute still
-copies exactly.
+Raw bytes given for a whole attribute, as a flat copy
+does, are sent unchanged and are not checked against
+these rules, so a received attribute still copies
+exactly.
 
 ### Struct Attributes
 
 A struct attribute is a fixed-layout binary record whose
 members are written sequentially with no per-member
-header. Fixed-width scalar types (integer, ipaddr, date,
-ipv6addr, ifid) determine their own width; variable-width
-members (string, octets) require an explicit `Size`:
+header. Fixed-width scalar types (byte, short, integer,
+signed, time_delta, date, ipaddr, integer64, ifid,
+ipv6addr) determine their own width. A string or octets
+member needs an explicit `Size`, except as the final
+member, where it may omit `Size` and takes the remaining
+bytes (RFC 5580 location-information):
 
 ```go
 {
@@ -840,13 +885,14 @@ values, err := goradius.DecodeTLV(def, raw)
 
 Extended attributes use standard types 241-246. Set
 `Extended: true` and encode the attribute ID as
-`baseType*256 + extendedType`:
+`baseType*ExtendedIDShift + extendedType`:
 
 ```go
 dict.AddStandardAttributes([]*goradius.AttributeDefinition{
     {
-        // base type 241, extended type 1
-        ID:       241*256 + 1,
+        // base type 241, extended type 200; the default
+        // dictionary already uses the lower extended types
+        ID:       241*goradius.ExtendedIDShift + 200,
         Name:     "ext-example",
         DataType: goradius.DataTypeString,
         Extended: true,
@@ -873,7 +919,7 @@ when `Children` are defined:
 ```go
 dict.AddStandardAttributes([]*goradius.AttributeDefinition{
     {
-        ID:         241*256 + 26, // extended type 26 = EVS
+        ID:         241*goradius.ExtendedIDShift + goradius.EVSExtendedType,
         Name:       "evs-example",
         DataType:   goradius.DataTypeEVS,
         Extended:   true,
@@ -897,7 +943,7 @@ EVS is supported for the short extended base types
 Several vendors can define EVS attributes on the same
 base type. The dictionary keys each definition by base
 type, Vendor-Id, and Vendor-Type, so two definitions on
-`241*ExtendedIDShift + 26` with different `VendorID` or
+`241*ExtendedIDShift + EVSExtendedType` with different `VendorID` or
 `VendorType` values do not collide.
 
 Build a long EVS attribute with `NewLongEVSAttributes`.
@@ -906,8 +952,9 @@ Only the first fragment carries the Vendor-Id and
 Vendor-Type header:
 
 ```go
+// Long-Extended-Type-1
 attrs, err := goradius.NewLongEVSAttributes(
-    245, 9, 1, make([]byte, 600),
+    goradius.LongExtendedTypeMin, 9, 1, make([]byte, 600),
 )
 // len(attrs) == 3 for a 600 octet value
 for _, a := range attrs {
@@ -932,8 +979,9 @@ err := req.AddAttributeByName("extended-vendor-specific-1",
     []byte{0, 0, 0x01, 0x37, 7, 0xBB})
 ```
 
-A payload shorter than the header plus one value octet
-fails:
+A non-empty payload shorter than the header plus one
+value octet fails (an empty one is omitted, like any
+empty value):
 
 ```go
 err := req.AddAttributeByName("extended-vendor-specific-1",
@@ -1023,12 +1071,18 @@ func main() {
     req.AddAttributeByName(
         "framed-ip-address", "192.0.2.11",
     )
-    req.AddAttributeByName(
+
+    // ERX attributes are allowed in an Access-Accept
+    resp := goradius.NewPacketWithDictionary(
+        goradius.CodeAccessAccept, 1, dict,
+    )
+    resp.AddAttributeByName(
         "erx-primary-dns", "8.8.8.8",
     )
-    req.AddAttributeByName(
+    resp.AddAttributeByName(
         "erx-service-activate:1", "ipoe-parking",
     )
+    fmt.Println(req.ListAttributes(), resp.ListAttributes())
 
     // Lookup attribute information
     attr, exists := dict.LookupStandardByName(
@@ -1042,7 +1096,9 @@ func main() {
     }
 
     // Get vendor information
-    vendor, exists := dict.LookupVendorByID(4874)
+    vendor, exists := dict.LookupVendorByID(
+        goradius.ERXVendorDefinition.ID,
+    )
     if exists {
         fmt.Printf("Vendor: %s\n", vendor.Name)
     }

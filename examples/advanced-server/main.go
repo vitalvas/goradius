@@ -179,9 +179,9 @@ func main() {
 		log.Fatal(err)
 	}
 
-	// Add middlewares (order matters!)
-	srv.Use(auditMiddleware(os.Stdout)) // Audit logging in JSON format
-	srv.Use(loggingMiddleware)          // Outermost: logs everything
+	// Add middlewares (order matters: the first added is the outermost)
+	srv.Use(auditMiddleware(os.Stdout)) // Outermost: audit logging in JSON format
+	srv.Use(loggingMiddleware)          // Logs everything
 	srv.Use(statisticsMiddleware)       // Tracks statistics
 	srv.Use(validationMiddleware)       // Validates requests
 	srv.Use(attributeListMiddleware)    // Lists attributes (innermost before handler)

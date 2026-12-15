@@ -51,29 +51,51 @@ resp := goradius.NewPacket(
 
 ```go
 // Authentication packets
-goradius.CodeAccessRequest     // 1
-goradius.CodeAccessAccept      // 2
-goradius.CodeAccessReject      // 3
-goradius.CodeAccessChallenge   // 11
+goradius.CodeAccessRequest   // 1
+goradius.CodeAccessAccept    // 2
+goradius.CodeAccessReject    // 3
+goradius.CodeAccessChallenge // 11
 
 // Accounting packets
 goradius.CodeAccountingRequest  // 4
 goradius.CodeAccountingResponse // 5
 
 // Status packets
-goradius.CodeStatusServer      // 12
-goradius.CodeStatusClient      // 13
+goradius.CodeStatusServer // 12
+goradius.CodeStatusClient // 13
 
 // Dynamic Authorization (CoA/Disconnect)
 goradius.CodeDisconnectRequest // 40
 goradius.CodeDisconnectACK     // 41
 goradius.CodeDisconnectNAK     // 42
 goradius.CodeCoARequest        // 43
-goradius.CodeCoAACK           // 44
-goradius.CodeCoANAK           // 45
+goradius.CodeCoAACK            // 44
+goradius.CodeCoANAK            // 45
 
 // Protocol-Error (RFC 7930)
-goradius.CodeProtocolError     // 52
+goradius.CodeProtocolError // 52
+
+// RFC 3575 codes, neither requests nor replies
+goradius.CodeAccountingStatus                // 6
+goradius.CodePasswordRequest                 // 7
+goradius.CodePasswordAck                     // 8
+goradius.CodePasswordReject                  // 9
+goradius.CodeAccountingMessage               // 10
+goradius.CodeResourceFreeRequest             // 21
+goradius.CodeResourceFreeResponse            // 22
+goradius.CodeResourceQueryRequest            // 23
+goradius.CodeResourceQueryResponse           // 24
+goradius.CodeAlternateResourceReclaimRequest // 25
+goradius.CodeNASRebootRequest                // 26
+goradius.CodeNASRebootResponse               // 27
+goradius.CodeNextPasscode                    // 29
+goradius.CodeNewPin                          // 30
+goradius.CodeTerminateSession                // 31
+goradius.CodePasswordExpired                 // 32
+goradius.CodeEventRequest                    // 33
+goradius.CodeEventResponse                   // 34
+goradius.CodeIPAddressAllocate               // 50
+goradius.CodeIPAddressRelease                // 51
 ```
 
 `goradius.CodeByName` maps every code name to its
@@ -87,7 +109,10 @@ goradius.CodeProtocolError     // 52
 pe := goradius.NewPacketWithDictionary(
     goradius.CodeProtocolError, 1, dict,
 )
-pe.AddAttributeByName("original-packet-code", "access-request")
+pe.AddAttributeByName(
+    "original-packet-code",
+    goradius.CodeAccessRequest.String(),
+)
 pe.AddAttributeByName("error-cause", "response-too-big")
 ```
 
@@ -134,7 +159,6 @@ req.AddAttributeByName("nas-port", 123)
 req.AddAttributeByName(
     "framed-ip-address", "10.0.0.100",
 )
-req.AddAttributeByName("session-timeout", 3600)
 
 // Tagged attributes use colon notation
 req.AddAttributeByName(
@@ -145,7 +169,10 @@ req.AddAttributeByName(
 )
 ```
 
-An empty value adds no attribute and returns no error.
+An empty string or []byte value (or a container left
+with no children) adds no attribute and returns no
+error. An empty "" for integer, ipaddr and similar types
+is an encode error.
 RFC 2865 Section 5 forbids sending a zero-length text or
 string ("omit the entire attribute instead"), and RFC
 6929 requires at least one value octet in extended and
@@ -160,7 +187,7 @@ padding or the tag octet keeps them non-empty on the
 wire:
 
 ```go
-req.AddAttributeByName("reply-message", "") // nothing added
+req.AddAttributeByName("nas-identifier", "") // nothing added
 
 // an RFC 8045 allocation: the empty optional Local-Id is
 // omitted, Alloc, Range-Start and Range-End go on the wire
@@ -193,7 +220,7 @@ for _, msg := range replyMessages {
 }
 
 // Get vendor attribute by name
-dnsServers := req.GetAttribute(
+dnsServers := resp.GetAttribute(
     "erx-primary-dns",
 )
 if len(dnsServers) > 0 {
@@ -253,9 +280,9 @@ if len(attrs) > 0 {
 ```
 
 `Decoded` returns the value as its native Go type
-(`string`, `uint32`, `net.IP`, `*net.IPNet`,
-`time.Time`, `time.Duration`, `[]byte`) according to
-the data type. `Children` decodes a TLV, struct, or
+(`string`, `uint8`, `uint16`, `uint32`, `uint64`,
+`int32`, `net.IP`, `*net.IPNet`, `time.Time`,
+`time.Duration`, `[]byte`) according to the data type. `Children` decodes a TLV, struct, or
 EVS container into a map keyed by child name:
 
 ```go
@@ -264,6 +291,8 @@ for _, v := range req.GetAttribute("framed-ip-address") {
     fmt.Println(ip)
 }
 
+// cisco-example-tlv is the custom TLV defined in
+// dictionary.md, not a built-in attribute
 for _, v := range req.GetAttribute("cisco-example-tlv") {
     children, err := v.Children()
     if err == nil {
@@ -295,8 +324,11 @@ for name, values := range flat {
 err := resp.SetAttributes(map[string][]any{
     "reply-message":          {"line one", "line two"},
     "erx-service-activate:1": {"ipoe-parking"},
-    "tlv-name":               {"svc"}, // child of a TLV
+    "tlv-name":               {"svc"}, // child of the custom TLV from dictionary.md
 })
+if err != nil {
+    log.Fatal(err)
+}
 ```
 
 TLV children at any depth use their flat names, and
@@ -310,15 +342,22 @@ string values, for input read from configuration or
 a policy engine. Enumerated names, decimal integers,
 hex octets (with or without `0x`), and the canonical
 `ifid` form are converted according to the
-dictionary data type:
+dictionary data type. A hex string is also accepted for
+a `tlv`, `struct` or `evs` attribute given whole under
+its own name (an EVS catch-all with Vendor-Id and
+Vendor-Type first) and for `concat`. An `ipv4prefix`
+passes through as text:
 
 ```go
 err := resp.SetAttributesFromStrings(map[string][]string{
-    "acct-status-type":  {"start"},
+    "service-type":      {"framed-user"},
     "session-timeout":   {"3600"},
     "class":             {"0xdeadbeef"},
     "framed-ip-address": {"192.0.2.10"},
 })
+if err != nil {
+    log.Fatal(err)
+}
 ```
 
 ### Removing Attributes
@@ -326,6 +365,7 @@ err := resp.SetAttributesFromStrings(map[string][]string{
 ```go
 // All instances by name
 removed := pkt.RemoveAttributeByName("reply-message")
+fmt.Printf("removed %d instances\n", removed)
 
 // Only the instances carrying tag 1
 pkt.RemoveAttributeByName("erx-service-activate:1")
@@ -341,7 +381,9 @@ in the dictionary when needed:
 
 ```go
 def, ok := dict.LookupStandardByName("user-name")
-// def.ID == 1
+if ok {
+    fmt.Println(def.ID) // 1
+}
 ```
 
 Only the two types the packet layer handles itself
@@ -400,21 +442,29 @@ req.AddAttributeByName(
 req.AddAttributeByName(
     "framed-ip-address", "10.0.0.100",
 )
-req.AddAttributeByName(
-    "session-timeout", 3600,
-)
 
-// Accounting
-req.AddAttributeByName(
+// Accounting attributes belong to an Accounting-Request
+acct := goradius.NewPacketWithDictionary(
+    goradius.CodeAccountingRequest, 2, dict,
+)
+acct.AddAttributeByName(
     "acct-status-type", "start",
 ) // Uses enumerated value
-req.AddAttributeByName(
+acct.AddAttributeByName(
     "acct-input-octets", 1024000,
 )
-req.AddAttributeByName(
+acct.AddAttributeByName(
     "acct-output-octets", 2048000,
 )
+acct.AddAttributeByName("session-timeout", 3600)
 ```
+
+Attributes carry a usage mask. `AddAttributeByName`
+silently adds nothing when the attribute is not allowed
+in the packet code, so `session-timeout` is accepted on
+an Access-Accept, Access-Challenge, Accounting-Request
+or CoA-Request, but not on an Access-Request. See
+"Usage Masks" in [dictionary.md](dictionary.md).
 
 ## Vendor-Specific Attributes
 
@@ -423,28 +473,36 @@ req.AddAttributeByName(
 The recommended way to work with vendor-specific
 attributes is using the dictionary API:
 
+These attributes are only allowed in an Access-Accept
+(`erx-service-activate` also in a CoA-Request), so they
+go on the reply packet:
+
 ```go
+resp := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessAccept, 1, dict,
+)
+
 // Add vendor attributes by name
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-primary-dns", "8.8.8.8",
 )
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-secondary-dns", "8.8.4.4",
 )
 
 // Tagged vendor attributes use colon notation
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-service-activate:1", "ipoe-parking",
 )
-req.AddAttributeByName(
+resp.AddAttributeByName(
     "erx-service-activate:2",
     "svc-ipoe-policer(52428800, 52428800)",
 )
 
 // The library automatically:
-// - Looks up the vendor ID (e.g., 4874 for ERX)
-// - Encodes the VSA with proper structure
-// - Handles tagging if the attribute supports it
+// The library looks up the vendor ID (4874 for ERX),
+// encodes the VSA with the proper structure, and
+// handles tagging if the attribute supports it
 ```
 
 ### Retrieving VSAs
@@ -454,7 +512,7 @@ attributes by name:
 
 ```go
 // Get vendor attribute by name
-dnsServers := req.GetAttribute(
+dnsServers := resp.GetAttribute(
     "erx-primary-dns",
 )
 if len(dnsServers) > 0 {
@@ -475,7 +533,7 @@ if len(dnsServers) > 0 {
 }
 
 // Get all vendor attributes
-services := req.GetAttribute(
+services := resp.GetAttribute(
     "erx-service-activate",
 )
 for _, svc := range services {
@@ -492,7 +550,7 @@ for _, svc := range services {
 }
 
 // List all attributes including VSAs
-attrNames := req.ListAttributes()
+attrNames := resp.ListAttributes()
 for _, name := range attrNames {
     fmt.Printf("Attribute: %s\n", name)
 }
@@ -508,14 +566,18 @@ fixtures.
 ### Raw Attributes
 
 ```go
-// Standard attribute: type 18 (Reply-Message)
-attr := goradius.NewAttribute(18, []byte("hello"))
+// Resolve the type of Reply-Message from the dictionary
+def, ok := dict.LookupStandardByName("reply-message")
+if !ok {
+    log.Fatal("reply-message is not defined")
+}
+attr := goradius.NewAttribute(uint8(def.ID), []byte("hello"))
 req.AddAttribute(attr)
 
 // Tagged attribute (RFC 2868): the tag becomes the
-// first value octet
+// first value octet, followed by a 3-octet integer
 tagged := goradius.NewTaggedAttribute(
-    64, 1, []byte{0, 0, 0, 13},
+    64, 1, []byte{0, 0, 13},
 )
 req.AddAttribute(tagged)
 
@@ -525,29 +587,42 @@ value := tagged.GetValue() // without the tag octet
 ### Raw Vendor Attributes
 
 ```go
+erx := goradius.ERXVendorDefinition.ID
 va := goradius.NewVendorAttribute(
-    4874, 4, net.ParseIP("8.8.8.8").To4(),
+    erx, 4, net.ParseIP("8.8.8.8").To4(),
 )
 taggedVA := goradius.NewTaggedVendorAttribute(
-    4874, 1, 1, []byte("ipoe-parking"),
+    erx, 1, 1, []byte("ipoe-parking"),
 )
 
-// Append as a Vendor-Specific attribute (type 26).
+// Append as a Vendor-Specific attribute
+// (goradius.AttributeTypeVendorSpecific).
 // The packet dictionary supplies the vendor header
 // widths when it knows the vendor.
-attr := req.AddVendorAttribute(va)
+req.AddVendorAttribute(va)
+req.AddVendorAttribute(taggedVA)
 
-// Or build the type 26 attribute yourself
-attr = va.ToVSA()           // 1-octet type and length
-attr = va.ToVSAFormat(2, 1) // 2-octet vendor type
+// Or build the Vendor-Specific attribute yourself
+attr := va.ToVSA()               // 1-octet type and length
+wideAttr := va.ToVSAFormat(2, 1) // 2-octet vendor type
 
 // Read back by vendor ID and vendor type
-first, ok := req.GetVendorAttribute(4874, 4)
-all := req.GetVendorAttributes(4874, 4)
+if first, ok := req.GetVendorAttribute(erx, 4); ok {
+    fmt.Println(net.IP(first.Value))
+}
+fmt.Println(len(req.GetVendorAttributes(erx, 4)))
 
-// Parse a type 26 attribute
-va, err := goradius.ParseVSA(attr)
-va, err = goradius.ParseVSAFormat(attr, 2, 1)
+// Parse a Vendor-Specific attribute
+parsed, err := goradius.ParseVSA(attr)
+if err != nil {
+    return err
+}
+fmt.Println(parsed.VendorID, parsed.VendorType)
+
+parsed, err = goradius.ParseVSAFormat(wideAttr, 2, 1)
+if err != nil {
+    return err
+}
 ```
 
 `ParseVSA` and `ParseVSAFormat` return the first
@@ -558,25 +633,26 @@ dictionary, so the parsed `Tag` is always zero.
 ### Raw Extended Attributes (RFC 6929)
 
 ```go
-// Short extended attribute: base type 241,
-// extended type 1
+// Short extended attribute: Extended-Type-1, extended
+// type 1
 attr, err := goradius.NewExtendedAttribute(
-    241, 1, []byte("hello"),
+    goradius.ExtendedTypeMin, 1, []byte("hello"),
 )
 extType, value, err := goradius.ParseExtendedAttribute(attr)
 
-// Long extended attribute: fragmented over base
-// type 245 with the More bit set on all but the last
+// Long extended attribute: Long-Extended-Type-1,
+// fragmented with the More bit set on all but the last
 attrs, err := goradius.NewLongExtendedAttributes(
-    245, 1, longValue,
+    goradius.LongExtendedTypeMin, 1, longValue,
 )
 for _, a := range attrs {
     req.AddAttribute(a)
 }
 
-// Extended-Vendor-Specific: vendor 9, vendor type 1
+// Extended-Vendor-Specific on Extended-Type-1:
+// vendor 9, vendor type 1
 evs, err := goradius.NewEVSAttribute(
-    241, 9, 1, []byte("svc"),
+    goradius.ExtendedTypeMin, 9, 1, []byte("svc"),
 )
 vendorID, vendorType, value, err := goradius.ParseEVS(evs)
 ```
@@ -586,11 +662,14 @@ classify a standard type. The wire-format constants
 are `ExtendedTypeMin` and `ExtendedTypeMax` (241 to
 246), `LongExtendedTypeMin` and `LongExtendedTypeMax`
 (245 to 246), `ExtendedIDShift` (256),
-`EVSExtendedType` (26), `ExtendedHeaderLength`,
-`LongExtendedHeaderLength`,
+`EVSExtendedType` (26), `EVSVendorHeaderLength` (5),
+`ExtendedHeaderLength`, `LongExtendedHeaderLength`,
 `MaxShortExtendedValueLength`,
 `MaxLongExtendedValueLength`, and
-`LongExtendedMoreBit`.
+`LongExtendedMoreBit`. A dictionary
+`AttributeDefinition` for an extended attribute splits
+its ID with the `ExtendedBaseType()` and
+`ExtendedType()` methods.
 
 ## Packet Encoding and Decoding
 
@@ -682,6 +761,7 @@ Per-type functions are available as well:
 `EncodeIPAddr`/`DecodeIPAddr`,
 `EncodeIPv6Addr`/`DecodeIPv6Addr`,
 `EncodeIPv6Prefix`/`DecodeIPv6Prefix`,
+`EncodeIPv4Prefix`/`DecodeIPv4Prefix`,
 `EncodeComboIP`/`DecodeComboIP`, `EncodeIfID`/`DecodeIfID`,
 `EncodeDate`/`DecodeDate`,
 `EncodeTimeDelta`/`DecodeTimeDelta`, and
@@ -720,20 +800,20 @@ if req.Length < goradius.MinPacketLength ||
 
 ### Authenticator Calculation
 
-**Note: These methods are marked INTERNAL and should
-not be used in application code. The server layer
-handles authenticator calculation automatically.**
+These are public low-level methods for packets built
+outside the server and client, which call them for you:
 
-For advanced use cases requiring direct authenticator
-manipulation, these low-level methods are available
-but discouraged:
+- `CalculateRequestAuthenticator(secret)` - the
+  Request Authenticator of Accounting, CoA and
+  Disconnect requests
+- `CalculateResponseAuthenticator(secret, requestAuth)`
+  - the Response Authenticator of a reply
+- `SetAuthenticator(auth)` - stores the authenticator
+  in the packet
 
-- `CalculateRequestAuthenticator()` - INTERNAL
-- `CalculateResponseAuthenticator()` - INTERNAL
-- `SetAuthenticator()` - INTERNAL
-
-When using the server, authenticators are calculated
-and validated automatically.
+A hand-built Access-Request needs `SetAuthenticator`
+before `Encode` so encrypted attributes can be
+finalized.
 
 ### Request/Response Matching
 
@@ -777,7 +857,7 @@ fmt.Printf(
 // Print packet info
 fmt.Println(req.String())
 // Output: Code=access-request(1), ID=1,
-// Length=40, Attributes=2
+// Length=36, Attributes=2
 ```
 
 ## Packet Security
@@ -847,14 +927,23 @@ Message-Authenticator attribute (RFC 2869 Section
 5.14) automatically. For packets built outside them:
 
 ```go
-// Request: keyed by the packet's own authenticator
-pkt.AddMessageAuthenticator(secret, pkt.Authenticator)
-ok := pkt.VerifyMessageAuthenticator(secret, pkt.Authenticator)
-
 // Response: keyed by the request authenticator
 resp.AddMessageAuthenticator(secret, req.Authenticator)
-ok = resp.VerifyMessageAuthenticator(secret, req.Authenticator)
+ok := resp.VerifyMessageAuthenticator(secret, req.Authenticator)
+
+// Request: the second argument is ignored
+pkt.AddMessageAuthenticator(secret, pkt.Authenticator)
+ok = pkt.VerifyMessageAuthenticator(secret, pkt.Authenticator)
+
+// Accounting, CoA and Disconnect requests: set the
+// Request Authenticator after the Message-Authenticator
+pkt.SetAuthenticator(pkt.CalculateRequestAuthenticator(secret))
 ```
+
+For requests the second argument is ignored.
+Access-Request and Status-Server use the packet's own
+authenticator, and Accounting, CoA and Disconnect
+requests use 16 zero octets (RFC 5176 Section 3.4).
 
 `AddMessageAuthenticator` replaces any existing
 instance, so the packet never carries a stale
@@ -885,6 +974,7 @@ if len(chap) > 0 && len(chal) > 0 {
     ok := goradius.CheckCHAPPassword(
         chap[0].Value, storedPassword, chal[0].Value,
     )
+    fmt.Println("CHAP valid:", ok)
 }
 ```
 

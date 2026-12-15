@@ -121,11 +121,13 @@ type SecretRequest struct {
     Context    context.Context
     LocalAddr  net.Addr
     RemoteAddr net.Addr
+    Attempt    int // 0-based secret rotation index
 }
 
 type SecretResponse struct {
     Secret            []byte
     UserData          map[string]string
+    Attempts          int // secrets available for rotation
     MessageAuthPolicy goradius.MessageAuthPolicy
 }
 
@@ -147,15 +149,17 @@ func (h *myHandler) ServeSecret(
 
 ### ServeRADIUS
 
-Processes RADIUS requests and returns responses:
+Processes RADIUS requests and returns responses. The
+packet inside a `Request` is unexported; reach it
+through `Code()`, `GetAttribute()`, `ListAttributes()`
+and `GetAttributeStrings()`:
 
 ```go
 type Request struct {
     Context    context.Context
     LocalAddr  net.Addr
     RemoteAddr net.Addr
-    Packet     *goradius.Packet
-    Secret     SecretResponse
+    Secret     goradius.SecretResponse
 }
 
 func (h *myHandler) ServeRADIUS(
@@ -186,6 +190,57 @@ func (h *myHandler) ServeRADIUS(
 }
 ```
 
+### Default Response Codes
+
+`NewResponse` picks a default code from the request:
+
+- Access-Request gives Access-Reject
+- Accounting-Request gives Accounting-Response
+- CoA-Request gives CoA-NAK
+- Disconnect-Request gives Disconnect-NAK
+- Status-Server gives Access-Accept
+
+The usage mask of the default code applies to every
+attribute set before `SetCode`, so call `SetCode` first
+when the attributes are not allowed in the default
+reply.
+
+### Dropped and Status-Server Packets
+
+Only request codes reach the handler. Replies,
+Protocol-Error, and the RFC 3575 codes are silently
+dropped. Status-Server (RFC 5997) always requires a
+verified Message-Authenticator, whatever the policy,
+and the default reply is Access-Accept; on an
+accounting port call
+`resp.SetCode(goradius.CodeAccountingResponse)`.
+
+### Testing a Handler
+
+`NewRequest` builds a `Request` from a packet and a
+`SecretResponse`, so a handler can be called without a
+server:
+
+```go
+dict, err := goradius.NewDefault()
+if err != nil {
+    log.Fatal(err)
+}
+pkt := goradius.NewPacketWithDictionary(
+    goradius.CodeAccessRequest, 1, dict,
+)
+pkt.AddAttributeByName("user-name", "john.doe")
+
+req := goradius.NewRequest(pkt, goradius.SecretResponse{
+    Secret: []byte("testing123"),
+})
+resp, err := h.ServeRADIUS(req)
+if err != nil {
+    log.Fatal(err)
+}
+log.Println(resp.Code())
+```
+
 ## Response Helper Methods
 
 The Response object provides convenient methods:
@@ -205,6 +260,7 @@ resp.SetCode(goradius.CodeAccountingResponse)
 Add a single attribute by name:
 
 ```go
+resp.SetCode(goradius.CodeAccessAccept)
 resp.SetAttribute(
     "reply-message", "Welcome!",
 )
@@ -222,6 +278,7 @@ instance. Existing instances of each key are removed
 first:
 
 ```go
+resp.SetCode(goradius.CodeAccessAccept)
 err := resp.SetAttributes(map[string][]any{
     "reply-message":          {"Access granted"},
     "framed-ip-address":      {"192.0.2.10"},
@@ -229,6 +286,9 @@ err := resp.SetAttributes(map[string][]any{
     "erx-primary-dns":        {"8.8.8.8", "8.8.4.4"},
     "erx-service-activate:1": {"ipoe-parking"},
 })
+if err != nil {
+    log.Fatal(err)
+}
 ```
 
 A `name:tag` key replaces only the instances carrying
@@ -257,6 +317,7 @@ attributes removed:
 
 ```go
 removed := resp.DeleteAttribute("reply-message")
+log.Printf("removed %d instances", removed)
 resp.DeleteAttribute("erx-service-activate:1")
 ```
 
@@ -266,10 +327,10 @@ Middleware can read a response produced by the inner
 handler:
 
 ```go
-code := resp.Code()
-names := resp.ListAttributes()
-values := resp.GetAttribute("framed-ip-address")
-strs := resp.GetAttributeStrings() // name -> String() values
+log.Println(resp.Code())
+log.Println(resp.ListAttributes())
+log.Println(resp.GetAttribute("framed-ip-address"))
+log.Println(resp.GetAttributeStrings()) // name -> String() values
 ```
 
 ## Authentication Example
@@ -431,11 +492,11 @@ func logging(next goradius.Handler) goradius.Handler {
     })
 }
 
-srv.Use(validation)
 srv.Use(logging) // outermost
+srv.Use(validation)
 ```
 
-The last middleware added is the outermost: it sees
+The first middleware added is the outermost: it sees
 the request first and the response last. The chain is
 composed per request, so every `Use` call made so far
 applies to the next packet.
@@ -568,7 +629,6 @@ func NewSecretStore() *SecretStore {
         secrets: map[string]string{
             "192.168.1.1": "secret1",
             "192.168.1.2": "secret2",
-            "10.0.0.0/24": "shared-secret",
         },
     }
 }
@@ -576,8 +636,9 @@ func NewSecretStore() *SecretStore {
 func (s *SecretStore) ServeSecret(
     req goradius.SecretRequest,
 ) (goradius.SecretResponse, error) {
-    clientIP := req.RemoteAddr.(*net.UDPAddr).
-        IP.String()
+    clientIP, _, _ := net.SplitHostPort(
+        req.RemoteAddr.String(),
+    )
 
     secret, found := s.secrets[clientIP]
     if !found {
