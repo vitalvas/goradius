@@ -27,6 +27,27 @@ func NewEVSAttribute(baseType uint8, vendorID uint32, vendorType uint8, value []
 		return nil, fmt.Errorf("EVS attribute requires a non-empty value")
 	}
 
+	return NewExtendedAttribute(baseType, EVSExtendedType, evsPayload(vendorID, vendorType, value))
+}
+
+// NewLongEVSAttributes builds a long Extended-Vendor-Specific attribute (RFC 6929
+// Sections 2.2 and 2.4) for base types 245-246, fragmented like any long extended
+// attribute. Only the first fragment carries the Vendor-Id and Vendor-Type. Wire
+// format of the first fragment: Type(1) + Length(1) + Extended-Type(1=26) +
+// Flags(1) + Vendor-Id(4) + Vendor-Type(1) + Value; later fragments carry Value only.
+func NewLongEVSAttributes(baseType uint8, vendorID uint32, vendorType uint8, value []byte) ([]*Attribute, error) {
+	if !IsLongExtendedBaseType(baseType) {
+		return nil, fmt.Errorf("invalid long EVS base type %d (must be 245-246)", baseType)
+	}
+	// RFC 6929 Section 2.4: the EVS-Value field is one or more octets
+	if len(value) == 0 {
+		return nil, fmt.Errorf("EVS attribute requires a non-empty value")
+	}
+	return NewLongExtendedAttributes(baseType, EVSExtendedType, evsPayload(vendorID, vendorType, value))
+}
+
+// evsPayload prefixes value with the Vendor-Id and Vendor-Type header.
+func evsPayload(vendorID uint32, vendorType uint8, value []byte) []byte {
 	payload := make([]byte, EVSVendorHeaderLength+len(value))
 	payload[0] = byte(vendorID >> 24)
 	payload[1] = byte(vendorID >> 16)
@@ -34,8 +55,7 @@ func NewEVSAttribute(baseType uint8, vendorID uint32, vendorType uint8, value []
 	payload[3] = byte(vendorID)
 	payload[4] = vendorType
 	copy(payload[EVSVendorHeaderLength:], value)
-
-	return NewExtendedAttribute(baseType, EVSExtendedType, payload)
+	return payload
 }
 
 // ParseEVS extracts the Vendor-Id, Vendor-Type, and value from a short EVS attribute.
@@ -47,6 +67,12 @@ func ParseEVS(attr *Attribute) (vendorID uint32, vendorType uint8, value []byte,
 	if extType != EVSExtendedType {
 		return 0, 0, nil, fmt.Errorf("attribute extended type %d is not EVS (%d)", extType, EVSExtendedType)
 	}
+	return splitEVSHeader(payload)
+}
+
+// splitEVSHeader splits an EVS payload (short, or a reassembled long chain) into
+// its Vendor-Id, Vendor-Type and value.
+func splitEVSHeader(payload []byte) (vendorID uint32, vendorType uint8, value []byte, err error) {
 	// RFC 6929 Section 2.4: the vendor header is followed by at least one
 	// EVS-Value octet
 	if len(payload) < EVSVendorHeaderLength+1 {

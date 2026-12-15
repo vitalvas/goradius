@@ -71,6 +71,37 @@ goradius.CodeDisconnectNAK     // 42
 goradius.CodeCoARequest        // 43
 goradius.CodeCoAACK           // 44
 goradius.CodeCoANAK           // 45
+
+// Protocol-Error (RFC 7930)
+goradius.CodeProtocolError     // 52
+```
+
+`goradius.CodeByName` maps every code name to its
+`Code`, for example `"protocol-error"` and
+`"ip-address-allocate"`.
+
+`CodeProtocolError` is a reply. Build one with the
+`original-packet-code` and `error-cause` attributes:
+
+```go
+pe := goradius.NewPacketWithDictionary(
+    goradius.CodeProtocolError, 1, dict,
+)
+pe.AddAttributeByName("original-packet-code", "access-request")
+pe.AddAttributeByName("error-cause", "response-too-big")
+```
+
+The RFC 3575 codes (6-10, 21-27, 29-34, 50, and 51) are
+valid and have names, so `IsValid` is true and `String`
+returns the name. They are neither requests nor replies:
+`IsRequest` and `IsReply` are both false, and the server
+drops them.
+
+```go
+code := goradius.CodeByName["ip-address-allocate"]
+code.IsValid()   // true
+code.IsRequest() // false
+code.IsReply()   // false
 ```
 
 ## Working with Attributes
@@ -112,6 +143,33 @@ req.AddAttributeByName(
 req.AddAttributeByName(
     "tunnel-medium-type:1", "ieee-802",
 )
+```
+
+An empty value adds no attribute and returns no error.
+RFC 2865 Section 5 forbids sending a zero-length text or
+string ("omit the entire attribute instead"), and RFC
+6929 requires at least one value octet in extended and
+EVS attributes and in every TLV. Inside a TLV the rule
+applies at any depth. An empty child is omitted, and
+so is a container or Array element left with no
+children. An attribute left with no children is not
+sent. The same applies to `SetAttributes`,
+`SetAttributesFromStrings` and `EncodeTLV`. Encrypted
+and tagged attributes are still sent, because the
+padding or the tag octet keeps them non-empty on the
+wire:
+
+```go
+req.AddAttributeByName("reply-message", "") // nothing added
+
+// an RFC 8045 allocation: the empty optional Local-Id is
+// omitted, Alloc, Range-Start and Range-End go on the wire
+req.SetAttributes(map[string][]any{
+    "ip-port-range-ip-port-alloc":       {"allocation"},
+    "ip-port-range-ip-port-range-start": {uint32(1024)},
+    "ip-port-range-ip-port-range-end":   {uint32(2047)},
+    "ip-port-range-ip-port-local-id":    {[]byte{}},
+})
 ```
 
 ### Retrieving Attributes
@@ -220,8 +278,11 @@ for _, v := range req.GetAttribute("cisco-example-tlv") {
 map from attribute name to values. Tagged attributes
 are keyed `name:tag`, and container attributes are
 expanded so each child appears under its own name.
+A container whose leaves would not rebuild the same
+attribute appears whole under its own name instead.
 `SetAttributes` is the mirror image and accepts the
-same shape:
+same shape, so a flat map copies into another packet
+unchanged:
 
 ```go
 flat := req.GetAttributes()
@@ -237,6 +298,12 @@ err := resp.SetAttributes(map[string][]any{
     "tlv-name":               {"svc"}, // child of a TLV
 })
 ```
+
+TLV children at any depth use their flat names, and
+`Array` children take several values. See "Complex
+Attribute Types" in [dictionary.md](dictionary.md) for
+the grouping rules and for sending several instances of
+one container.
 
 `SetAttributesFromStrings` takes the same map with
 string values, for input read from configuration or

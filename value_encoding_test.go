@@ -1,6 +1,7 @@
 package goradius
 
 import (
+	"bytes"
 	"math"
 	"net"
 	"strings"
@@ -591,6 +592,137 @@ func TestEncodeDecodeIPv6Prefix(t *testing.T) {
 		_, err := DecodeIPv6Prefix(make([]byte, 19))
 		require.Error(t, err)
 	})
+}
+
+func TestEncodeDecodeConcat(t *testing.T) {
+	encoded, err := EncodeValue([]byte{1, 2, 3}, DataTypeConcat)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3}, encoded)
+
+	decoded, err := DecodeValue([]byte{1, 2, 3}, DataTypeConcat)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 2, 3}, decoded)
+}
+
+func TestEncodeDecodeIPv4Prefix(t *testing.T) {
+	t.Run("round trip", func(t *testing.T) {
+		_, ipnet, err := net.ParseCIDR("10.0.0.0/8")
+		require.NoError(t, err)
+
+		encoded, err := EncodeIPv4Prefix(ipnet)
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0, 8, 10, 0, 0, 0}, encoded)
+
+		decoded, err := DecodeIPv4Prefix(encoded)
+		require.NoError(t, err)
+		assert.Equal(t, "10.0.0.0/8", decoded.String())
+	})
+
+	t.Run("host bits masked on encode", func(t *testing.T) {
+		encoded, err := EncodeIPv4Prefix(&net.IPNet{IP: net.IPv4(10, 1, 2, 3), Mask: net.CIDRMask(8, 32)})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0, 8, 10, 0, 0, 0}, encoded)
+	})
+
+	t.Run("default route", func(t *testing.T) {
+		_, ipnet, err := net.ParseCIDR("0.0.0.0/32")
+		require.NoError(t, err)
+		encoded, err := EncodeIPv4Prefix(ipnet)
+		require.NoError(t, err)
+		assert.Equal(t, []byte{0, 32, 0, 0, 0, 0}, encoded)
+	})
+
+	t.Run("encode errors", func(t *testing.T) {
+		_, err := EncodeIPv4Prefix(nil)
+		require.Error(t, err)
+
+		_, v6, _ := net.ParseCIDR("2001:db8::/32")
+		_, err = EncodeIPv4Prefix(v6)
+		require.Error(t, err)
+
+		_, zero, _ := net.ParseCIDR("0.0.0.0/0")
+		_, err = EncodeIPv4Prefix(zero)
+		require.Error(t, err)
+	})
+
+	t.Run("decode errors", func(t *testing.T) {
+		for name, data := range map[string][]byte{
+			"short":           {0, 8, 10, 0, 0},
+			"long":            {0, 8, 10, 0, 0, 0, 0},
+			"reserved":        {1, 8, 10, 0, 0, 0},
+			"length over 32":  {0, 33, 10, 0, 0, 0},
+			"host bits":       {0, 8, 10, 1, 0, 0},
+			"zero addr len 0": {0, 0, 0, 0, 0, 0},
+		} {
+			_, err := DecodeIPv4Prefix(data)
+			require.Error(t, err, name)
+		}
+	})
+
+	t.Run("via EncodeValue", func(t *testing.T) {
+		raw := []byte{0, 8, 10, 0, 0, 0}
+		for _, v := range []any{"10.0.0.0/8", raw} {
+			encoded, err := EncodeValue(v, DataTypeIPv4Prefix)
+			require.NoError(t, err)
+			assert.Equal(t, raw, encoded)
+		}
+
+		_, ipnet, _ := net.ParseCIDR("10.0.0.0/8")
+		encoded, err := EncodeValue(ipnet, DataTypeIPv4Prefix)
+		require.NoError(t, err)
+		assert.Equal(t, raw, encoded)
+
+		decoded, err := DecodeValue(encoded, DataTypeIPv4Prefix)
+		require.NoError(t, err)
+		assert.Equal(t, "10.0.0.0/8", decoded.(*net.IPNet).String())
+
+		_, err = EncodeValue("not-a-cidr", DataTypeIPv4Prefix)
+		require.Error(t, err)
+		_, err = EncodeValue([]byte{1, 2}, DataTypeIPv4Prefix)
+		require.Error(t, err)
+		_, err = EncodeValue(1, DataTypeIPv4Prefix)
+		require.Error(t, err)
+	})
+}
+
+// FuzzDecodeIPv4Prefix ensures the decoder never panics and that decoded
+// prefixes re-encode to the same octets.
+func FuzzDecodeIPv4Prefix(f *testing.F) {
+	f.Add([]byte{0, 8, 10, 0, 0, 0})
+	f.Add([]byte{0, 32, 0, 0, 0, 0})
+	f.Add([]byte{0, 0, 0, 0, 0, 0})
+	f.Add([]byte{1, 8, 10, 0, 0, 0})
+	f.Add([]byte{0, 33, 10, 0, 0, 0})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		decoded, err := DecodeIPv4Prefix(data)
+		if err != nil {
+			return
+		}
+		reencoded, err := EncodeIPv4Prefix(decoded)
+		if err != nil {
+			t.Fatalf("re-encode failed: %v", err)
+		}
+		if !bytes.Equal(data, reencoded) {
+			t.Fatalf("round trip mismatch: %x != %x", data, reencoded)
+		}
+	})
+}
+
+func BenchmarkEncodeIPv4Prefix(b *testing.B) {
+	_, ipnet, _ := net.ParseCIDR("10.0.0.0/8")
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = EncodeIPv4Prefix(ipnet)
+	}
+}
+
+func BenchmarkDecodeIPv4Prefix(b *testing.B) {
+	data := []byte{0, 8, 10, 0, 0, 0}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = DecodeIPv4Prefix(data)
+	}
 }
 
 func TestEncodeDecodeIfID(t *testing.T) {

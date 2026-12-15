@@ -34,6 +34,17 @@ type Dictionary struct {
 	// parent (top-level) attribute. This lets the flat packet interface address
 	// struct/tlv/evs members by their own name without nesting.
 	childParentByName map[string]*AttributeDefinition
+
+	// evsByKey holds every Extended-Vendor-Specific definition. RFC 6929
+	// Section 4 identifies an EVS attribute by Type.Extended-Type.Vendor-Id.Vendor-Type,
+	// so several vendors share one packed ID.
+	evsByKey map[evsKey]*AttributeDefinition
+}
+
+type evsKey struct {
+	id         uint32
+	vendorID   uint32
+	vendorType uint8
 }
 
 // childParent resolves a flat child name to its parent attribute definition.
@@ -54,6 +65,7 @@ func NewDictionary() *Dictionary {
 		allAttrByName:      make(map[string]*AttributeDefinition),
 		attrNameToVendorID: make(map[string]uint32),
 		childParentByName:  make(map[string]*AttributeDefinition),
+		evsByKey:           make(map[evsKey]*AttributeDefinition),
 	}
 }
 
@@ -137,9 +149,11 @@ func validateAttributeDefinition(attr *AttributeDefinition, allowZeroID bool) er
 // Every attribute name must be globally flat-unique, including nested children
 // (struct members and tlv/evs sub-attributes), so a child name cannot shadow a
 // top-level attribute or another parent's child, in either registration order.
-func validateBatch(attrs []*AttributeDefinition, existingByName, existingChildren map[string]*AttributeDefinition) error {
+// With multiEVS, EVS definitions may share an ID with each other; the caller
+// then checks them by (ID, VendorID, VendorType).
+func validateBatch(attrs []*AttributeDefinition, existingByName, existingChildren map[string]*AttributeDefinition, multiEVS bool) error {
 	seenNames := make(map[string]struct{}, len(attrs))
-	seenIDs := make(map[uint32]struct{}, len(attrs))
+	seenIDs := make(map[uint32]bool, len(attrs)) // ID -> seen only as EVS
 
 	// checkName enforces flat name uniqueness for an attribute and, recursively,
 	// its children against the already-registered top-level names, the
@@ -183,10 +197,11 @@ func validateBatch(attrs []*AttributeDefinition, existingByName, existingChildre
 			return err
 		}
 
-		if _, exists := seenIDs[attr.ID]; exists {
+		evs := multiEVS && attr.DataType == DataTypeEVS
+		if prevEVS, exists := seenIDs[attr.ID]; exists && (!prevEVS || !evs) {
 			return fmt.Errorf("duplicate attribute ID %d within batch", attr.ID)
 		}
-		seenIDs[attr.ID] = struct{}{}
+		seenIDs[attr.ID] = evs
 	}
 
 	return nil
@@ -199,7 +214,7 @@ func (d *Dictionary) AddStandardAttributes(attrs []*AttributeDefinition) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
-	if err := validateBatch(attrs, d.allAttrByName, d.childParentByName); err != nil {
+	if err := validateBatch(attrs, d.allAttrByName, d.childParentByName, true); err != nil {
 		return err
 	}
 	for _, attr := range attrs {
@@ -212,9 +227,6 @@ func (d *Dictionary) AddStandardAttributes(attrs []*AttributeDefinition) error {
 			if attr.DataType == DataTypeEVS && extendedType != EVSExtendedType {
 				return fmt.Errorf("EVS attribute %q must use extended type %d", attr.Name, EVSExtendedType)
 			}
-			if attr.DataType == DataTypeEVS && IsLongExtendedBaseType(baseType) {
-				return fmt.Errorf("EVS attribute %q must use a short extended base type", attr.Name)
-			}
 		} else {
 			if attr.ID > 255 {
 				return fmt.Errorf("standard attribute %q ID %d exceeds the one-octet type field", attr.Name, attr.ID)
@@ -225,22 +237,52 @@ func (d *Dictionary) AddStandardAttributes(attrs []*AttributeDefinition) error {
 		}
 	}
 
-	// Enforce global ID uniqueness across standard attributes so a second call
-	// cannot silently overwrite an already-registered attribute ID.
-	for _, attr := range attrs {
-		if prev, dup := d.standardByID[attr.ID]; dup {
-			return fmt.Errorf("duplicate standard attribute ID %d: %q and %q", attr.ID, prev.Name, attr.Name)
-		}
+	if err := d.checkStandardIDs(attrs); err != nil {
+		return err
 	}
 
 	// All checks passed, add the attributes
 	for _, attr := range attrs {
-		d.standardByID[attr.ID] = attr
+		if attr.DataType == DataTypeEVS {
+			d.evsByKey[evsKey{attr.ID, attr.VendorID, attr.VendorType}] = attr
+		}
+		// LookupStandardByID keeps returning the first EVS definition of a packed
+		// ID, except that a vendor definition takes over from the catch-all
+		if prev, exists := d.standardByID[attr.ID]; !exists || (isEVSCatchAll(prev) && attr.VendorID != 0) {
+			d.standardByID[attr.ID] = attr
+		}
 		d.standardByName[attr.Name] = attr
 		d.allAttrByName[attr.Name] = attr
 		d.indexChildren(attr)
 	}
 
+	return nil
+}
+
+// checkStandardIDs enforces global ID uniqueness across standard attributes so
+// a second call cannot silently overwrite an already-registered attribute ID.
+// EVS definitions are unique by (ID, VendorID, VendorType) instead.
+func (d *Dictionary) checkStandardIDs(attrs []*AttributeDefinition) error {
+	batchEVS := make(map[evsKey]*AttributeDefinition)
+	for _, attr := range attrs {
+		prev, dup := d.standardByID[attr.ID]
+		if dup && (attr.DataType != DataTypeEVS || prev.DataType != DataTypeEVS) {
+			return fmt.Errorf("duplicate standard attribute ID %d: %q and %q", attr.ID, prev.Name, attr.Name)
+		}
+		if attr.DataType != DataTypeEVS {
+			continue
+		}
+		key := evsKey{attr.ID, attr.VendorID, attr.VendorType}
+		prev, dup = d.evsByKey[key]
+		if !dup {
+			prev, dup = batchEVS[key]
+		}
+		if dup {
+			return fmt.Errorf("duplicate EVS attribute (id %d, vendor %d, vendor-type %d): %q and %q",
+				attr.ID, attr.VendorID, attr.VendorType, prev.Name, attr.Name)
+		}
+		batchEVS[key] = attr
+	}
 	return nil
 }
 
@@ -259,7 +301,7 @@ func (d *Dictionary) AddVendor(vendor *VendorDefinition) error {
 		return err
 	}
 
-	if err := validateBatch(vendor.Attributes, d.allAttrByName, d.childParentByName); err != nil {
+	if err := validateBatch(vendor.Attributes, d.allAttrByName, d.childParentByName, false); err != nil {
 		return err
 	}
 	maxType := uint64(1)<<(8*typeOctets) - 1
@@ -346,6 +388,25 @@ func (d *Dictionary) LookupStandardByID(id uint32) (*AttributeDefinition, bool) 
 	attr, exists := d.standardByID[id]
 	d.mu.RUnlock()
 	return attr, exists
+}
+
+// lookupEVS finds an EVS definition by packed ID, Vendor-Id and Vendor-Type.
+// Without a vendor match it falls back to the VendorID 0 catch-all of the
+// packed ID: Vendor-Id 0 is Reserved (IANA), so no real vendor uses it.
+func (d *Dictionary) lookupEVS(id, vendorID uint32, vendorType uint8) (*AttributeDefinition, bool) {
+	d.mu.RLock()
+	attr, exists := d.evsByKey[evsKey{id, vendorID, vendorType}]
+	if !exists {
+		attr, exists = d.evsByKey[evsKey{id: id}]
+	}
+	d.mu.RUnlock()
+	return attr, exists
+}
+
+// isEVSCatchAll reports whether def is the VendorID 0 / VendorType 0 EVS
+// definition that lookupEVS falls back to.
+func isEVSCatchAll(def *AttributeDefinition) bool {
+	return def.DataType == DataTypeEVS && def.VendorID == 0 && def.VendorType == 0
 }
 
 // LookupStandardByName finds a standard attribute by name

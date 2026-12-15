@@ -2,11 +2,14 @@ package goradius
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -478,6 +481,10 @@ func (p *Packet) RemoveAttributeByName(name string) int {
 	}
 
 	vendorID, isVendor := p.Dict.LookupVendorIDByAttributeName(base)
+	var extDefs []*AttributeDefinition
+	if attrDef.Extended {
+		extDefs = p.extendedDefs()
+	}
 	matches := func(i int, v *Attribute) bool {
 		switch {
 		case isVendor:
@@ -499,15 +506,22 @@ func (p *Packet) RemoveAttributeByName(name string) int {
 		case attrDef.Extended:
 			// RFC 6929 extended attributes are identified by base type plus
 			// extended type on the wire, not by the packed dictionary ID
-			return p.extendedDefFor(v) == attrDef
+			return extDefs[i] == attrDef
 		default:
 			return v.Type == uint8(attrDef.ID) && matchTag(v.Value)
 		}
 	}
 
+	// Match before removing anything: a long EVS fragment resolves through its
+	// whole chain, which removal would break
+	hits := make([]bool, len(p.Attributes))
+	for i, v := range p.Attributes {
+		hits[i] = matches(i, v)
+	}
+
 	removed := 0
 	for i, v := range slices.Backward(p.Attributes) {
-		if matches(i, v) {
+		if hits[i] {
 			p.Length -= uint16(v.Length)
 			p.Attributes = append(p.Attributes[:i], p.Attributes[i+1:]...)
 			removed++
@@ -527,19 +541,80 @@ func (p *Packet) RemoveAttributeByName(name string) int {
 // nil when the dictionary defines none. An EVS definition must also match the
 // Vendor-Id and Vendor-Type carried by the attribute.
 func (p *Packet) extendedDefFor(attr *Attribute) *AttributeDefinition {
-	if !IsExtendedBaseType(attr.Type) || len(attr.Value) == 0 {
-		return nil
+	id, def := p.extendedBaseDef(attr)
+	if def == nil || def.DataType != DataTypeEVS {
+		return def
 	}
-	def, ok := p.Dict.LookupStandardByID(uint32(attr.Type)*ExtendedIDShift + uint32(attr.Value[0]))
-	if !ok {
-		return nil
-	}
-	if def.DataType == DataTypeEVS {
+	if !IsLongExtendedBaseType(attr.Type) {
 		vendorID, vendorType, _, err := ParseEVS(attr)
-		if err != nil || vendorID != def.VendorID || vendorType != def.VendorType {
+		if err != nil {
 			return nil
 		}
+		def, _ = p.Dict.lookupEVS(id, vendorID, vendorType)
+		return def
 	}
+	// A long EVS fragment takes the vendor header from the first fragment of
+	// its reassembled chain.
+	var found *AttributeDefinition
+	p.eachLongExtendedChain(attr.Type, EVSExtendedType, func(first, last int, value []byte) bool {
+		if !slices.Contains(p.Attributes[first:last+1], attr) {
+			return true
+		}
+		found = p.longEVSDef(id, value)
+		return false
+	})
+	return found
+}
+
+// extendedDefs resolves extendedDefFor for every attribute by index, walking
+// the long EVS chains of each base type once instead of once per fragment.
+func (p *Packet) extendedDefs() []*AttributeDefinition {
+	defs := make([]*AttributeDefinition, len(p.Attributes))
+	var walked [256]bool // by base type
+	for i, attr := range p.Attributes {
+		id, def := p.extendedBaseDef(attr)
+		if def == nil || def.DataType != DataTypeEVS || !IsLongExtendedBaseType(attr.Type) {
+			defs[i] = p.extendedDefFor(attr)
+			continue
+		}
+		if walked[attr.Type] {
+			continue
+		}
+		walked[attr.Type] = true
+		baseType := attr.Type
+		p.eachLongExtendedChain(baseType, EVSExtendedType, func(first, last int, value []byte) bool {
+			def := p.longEVSDef(id, value)
+			// Every same-base-type attribute inside a valid chain's span is one of its fragments
+			for j := first; def != nil && j <= last; j++ {
+				if p.Attributes[j].Type == baseType {
+					defs[j] = def
+				}
+			}
+			return true
+		})
+	}
+	return defs
+}
+
+// extendedBaseDef returns the packed ID of an RFC 6929 extended wire attribute
+// and the definition LookupStandardByID holds for it, or nil.
+func (p *Packet) extendedBaseDef(attr *Attribute) (uint32, *AttributeDefinition) {
+	if !IsExtendedBaseType(attr.Type) || len(attr.Value) == 0 {
+		return 0, nil
+	}
+	id := uint32(attr.Type)*ExtendedIDShift + uint32(attr.Value[0])
+	def, _ := p.Dict.LookupStandardByID(id)
+	return id, def
+}
+
+// longEVSDef resolves a reassembled long EVS chain to its definition by the
+// vendor header at the start of the chain, or nil.
+func (p *Packet) longEVSDef(id uint32, value []byte) *AttributeDefinition {
+	vendorID, vendorType, _, err := splitEVSHeader(value)
+	if err != nil {
+		return nil
+	}
+	def, _ := p.Dict.lookupEVS(id, vendorID, vendorType)
 	return def
 }
 
@@ -886,10 +961,12 @@ func (p *Packet) AddAttributeByName(name string, value any) error {
 //     decimal number;
 //   - integer, byte, short, integer64, signed, and time_delta accept a decimal
 //     string;
-//   - octets accept a hex string (with or without a "0x" prefix);
+//   - octets and concat accept a hex string (with or without a "0x" prefix),
+//     as do tlv, struct, and evs attributes given whole by their own name
+//     (raw value bytes; for an EVS catch-all, Vendor-Id and Vendor-Type first);
 //   - ifid accepts the canonical hexadecimal form (for example
 //     "0011:2233:4455:6677");
-//   - string, ipaddr, ipv6addr, and ipv6prefix pass through unchanged (their
+//   - string, ipaddr, ipv6addr, ipv4prefix, and ipv6prefix pass through unchanged (their
 //     encoders already parse text).
 //
 // It then delegates to SetAttributes, so encryption and container grouping work
@@ -927,13 +1004,25 @@ func (p *Packet) resolveAttributeDef(key string) (*AttributeDefinition, bool) {
 		return def, true
 	}
 	if parent, ok := p.Dict.childParent(base); ok {
-		for _, child := range parent.Children {
-			if child.Name == base {
-				return child, true
-			}
+		if path := childPath(parent, base); path != nil {
+			return path[len(path)-1], true
 		}
 	}
 	return nil, false
+}
+
+// childPath returns the definitions from a direct child of parent down to the
+// child named name, at any depth, or nil when there is none.
+func childPath(parent *AttributeDefinition, name string) []*AttributeDefinition {
+	for _, child := range parent.Children {
+		if child.Name == name {
+			return []*AttributeDefinition{child}
+		}
+		if sub := childPath(child, name); sub != nil {
+			return append([]*AttributeDefinition{child}, sub...)
+		}
+	}
+	return nil
 }
 
 // convertStringValue converts a single PCRF-style string into the Go value
@@ -981,7 +1070,7 @@ func convertStringValue(s string, def *AttributeDefinition) (any, error) {
 			return nil, fmt.Errorf("invalid signed: %w", err)
 		}
 		return int32(n), nil
-	case DataTypeOctets, DataTypeABinary:
+	case DataTypeOctets, DataTypeConcat, DataTypeABinary, DataTypeTLV, DataTypeStruct, DataTypeEVS:
 		raw, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
 		if err != nil {
 			return nil, fmt.Errorf("invalid hex octets: %w", err)
@@ -1006,10 +1095,16 @@ func convertStringValue(s string, def *AttributeDefinition) (any, error) {
 // "erx-service-activate:1"). Values are always slices; each element becomes one
 // on-wire attribute instance, so repeated attributes are expressed naturally.
 //
-// There is no nesting. Container members (struct/tlv/evs children) are addressed
-// by their own flat child name as top-level keys; children that resolve to the
-// same parent are grouped and encoded into a single container attribute. A given
-// child name may therefore appear once per call (one container instance).
+// Container members (struct/tlv/evs children) at any depth are addressed by
+// their own flat child name; children that resolve to the same parent are
+// grouped into container attributes. A struct or EVS child takes exactly one
+// value. A TLV child may take N values, split by position into instances of its
+// nearest Array container ancestor, or of the top-level attribute when there is
+// none; a child with fewer values is absent from the later instances. An Array
+// scalar child takes all its values into its single enclosing instance.
+// A key passed together with one of its descendant keys is an error, as is an
+// Array descendant when its level splits into more than one instance. An Array
+// container key is placed whole, as its own []any of maps.
 func (p *Packet) SetAttributes(attrs map[string][]any) error {
 	if p.Dict == nil {
 		return fmt.Errorf("no dictionary loaded")
@@ -1020,7 +1115,7 @@ func (p *Packet) SetAttributes(attrs map[string][]any) error {
 	type containerGroup struct {
 		parent *AttributeDefinition
 		tag    string
-		values map[string]any
+		values map[string][]any
 	}
 	groups := make(map[string]*containerGroup)
 	groupOrder := make([]string, 0)
@@ -1030,17 +1125,18 @@ func (p *Packet) SetAttributes(attrs map[string][]any) error {
 
 		// Is this key a flat container child?
 		if parent, ok := p.Dict.childParent(base); ok {
-			if len(values) != 1 {
+			// Only TLV containers repeat (RFC 8045); struct and EVS stay single-instance.
+			if len(values) == 0 || (len(values) != 1 && parent.DataType != DataTypeTLV) {
 				return fmt.Errorf("container child %q requires exactly one value, got %d", key, len(values))
 			}
 			groupKey := fmt.Sprintf("%s\x00%s", parent.Name, tag)
 			g := groups[groupKey]
 			if g == nil {
-				g = &containerGroup{parent: parent, tag: tag, values: make(map[string]any)}
+				g = &containerGroup{parent: parent, tag: tag, values: make(map[string][]any)}
 				groups[groupKey] = g
 				groupOrder = append(groupOrder, groupKey)
 			}
-			g.values[base] = values[0]
+			g.values[base] = values
 			continue
 		}
 
@@ -1059,12 +1155,133 @@ func (p *Packet) SetAttributes(attrs map[string][]any) error {
 		if g.tag != "" {
 			name = fmt.Sprintf("%s:%s", g.parent.Name, g.tag)
 		}
-		if err := p.AddAttributeByName(name, g.values); err != nil {
+		instances, err := containerInstances(g.parent, g.values)
+		if err != nil {
 			return err
+		}
+		for _, inst := range instances {
+			if err := p.AddAttributeByName(name, inst); err != nil {
+				return err
+			}
 		}
 	}
 
 	return nil
+}
+
+// tlvEntry is one flat child key with its path below the TLV level being built.
+type tlvEntry struct {
+	path   []*AttributeDefinition
+	values []any
+}
+
+// containerInstances groups flat child values into container instances. Struct
+// and EVS members stay flat in one instance; TLV children nest at their path.
+func containerInstances(parent *AttributeDefinition, values map[string][]any) ([]map[string]any, error) {
+	if parent.DataType != DataTypeTLV {
+		inst := make(map[string]any, len(values))
+		for child, vs := range values {
+			inst[child] = vs[0]
+		}
+		return []map[string]any{inst}, nil
+	}
+
+	// Sorted keys keep the child named in an error stable across runs.
+	entries := make([]tlvEntry, 0, len(values))
+	for _, child := range slices.Sorted(maps.Keys(values)) {
+		vs := values[child]
+		path := childPath(parent, child)
+		for _, def := range path[:len(path)-1] {
+			if _, clash := values[def.Name]; clash {
+				return nil, fmt.Errorf("container child %q conflicts with key %q", child, def.Name)
+			}
+		}
+		entries = append(entries, tlvEntry{path: path, values: vs})
+	}
+	return tlvInstances(entries)
+}
+
+// tlvInstances builds the instances of one TLV level. Values below an Array
+// container child split by position into instances of that child; an Array
+// child itself lands whole in the single instance of this level. Other values
+// split by position into instances of this level.
+func tlvInstances(entries []tlvEntry) ([]map[string]any, error) {
+	// sublevel is an Array container child below this level: its path from this
+	// level and the entries below it, with paths relative to it.
+	type sublevel struct {
+		path    []*AttributeDefinition
+		entries []tlvEntry
+	}
+	var positional, whole []tlvEntry
+	var subs []*sublevel
+	count := 1
+	var single *AttributeDefinition
+	for _, e := range entries {
+		leaf := e.path[len(e.path)-1]
+		if k := slices.IndexFunc(e.path[:len(e.path)-1], isArrayContainer); k >= 0 {
+			container := e.path[k]
+			i := slices.IndexFunc(subs, func(s *sublevel) bool { return s.path[len(s.path)-1] == container })
+			if i < 0 {
+				subs = append(subs, &sublevel{path: e.path[:k+1]})
+				i = len(subs) - 1
+			}
+			subs[i].entries = append(subs[i].entries, tlvEntry{path: e.path[k+1:], values: e.values})
+			single = cmp.Or(single, container)
+			continue
+		}
+		if leaf.Array {
+			whole = append(whole, e)
+			single = cmp.Or(single, leaf)
+			continue
+		}
+		positional = append(positional, e)
+		count = max(count, len(e.values))
+	}
+	if single != nil && count > 1 {
+		return nil, fmt.Errorf("container child %q requires a single enclosing instance, got %d", single.Name, count)
+	}
+
+	instances := make([]map[string]any, count)
+	for i := range instances {
+		instances[i] = make(map[string]any)
+	}
+	for _, e := range positional {
+		for i, v := range e.values {
+			setTLVPath(instances[i], e.path, v)
+		}
+	}
+	for _, e := range whole {
+		setTLVPath(instances[0], e.path, e.values)
+	}
+	for _, sub := range subs {
+		inner, err := tlvInstances(sub.entries)
+		if err != nil {
+			return nil, err
+		}
+		list := make([]any, len(inner))
+		for j, m := range inner {
+			list[j] = m
+		}
+		setTLVPath(instances[0], sub.path, list)
+	}
+	return instances, nil
+}
+
+func isArrayContainer(def *AttributeDefinition) bool {
+	return def.DataType == DataTypeTLV && def.Array
+}
+
+// setTLVPath stores v at path inside inst, creating maps for intermediate TLVs.
+func setTLVPath(inst map[string]any, path []*AttributeDefinition, v any) {
+	for _, def := range path[:len(path)-1] {
+		next, ok := inst[def.Name].(map[string]any)
+		if !ok {
+			next = make(map[string]any)
+			inst[def.Name] = next
+		}
+		inst = next
+	}
+	inst[path[len(path)-1].Name] = v
 }
 
 // splitAttributeTag separates a "name:tag" key into its base name and tag
@@ -1135,6 +1352,10 @@ func (p *Packet) addExtendedAttribute(attrDef *AttributeDefinition, value any) e
 	if err != nil {
 		return fmt.Errorf("failed to encode extended attribute %q: %w", attrDef.Name, err)
 	}
+	// RFC 6929 Sections 2.1 and 2.2: the value carries at least one octet
+	if omitEmptyValue(attrDef, encoded) {
+		return nil
+	}
 
 	if IsLongExtendedBaseType(baseType) {
 		attrs, err := NewLongExtendedAttributes(baseType, extType, encoded)
@@ -1157,29 +1378,54 @@ func (p *Packet) addExtendedAttribute(attrDef *AttributeDefinition, value any) e
 
 // addEVSAttribute encodes the inner value of an Extended-Vendor-Specific attribute and
 // wraps it with the vendor header. When the definition has children, the inner value is
-// a TLV map; otherwise it is treated as raw octets.
+// a TLV map or its raw bytes; otherwise it is treated as raw octets. A catch-all takes
+// the raw EVS payload, Vendor-Id and Vendor-Type first, as GetAttribute returns it.
 func (p *Packet) addEVSAttribute(attrDef *AttributeDefinition, baseType uint8, value any) error {
+	vendorID, vendorType := attrDef.VendorID, attrDef.VendorType
 	var inner []byte
 
-	if len(attrDef.Children) > 0 {
-		children, ok := value.(map[string]any)
-		if !ok {
-			return fmt.Errorf("EVS attribute %q with children requires a map[string]any value", attrDef.Name)
+	switch v := value.(type) {
+	case []byte:
+		inner = v
+	case map[string]any:
+		if len(attrDef.Children) == 0 {
+			return fmt.Errorf("EVS attribute %q requires a []byte value", attrDef.Name)
 		}
-		encoded, err := EncodeTLV(attrDef, children)
+		encoded, err := EncodeTLV(attrDef, v)
 		if err != nil {
 			return fmt.Errorf("failed to encode EVS TLV %q: %w", attrDef.Name, err)
 		}
 		inner = encoded
-	} else {
-		raw, ok := value.([]byte)
-		if !ok {
-			return fmt.Errorf("EVS attribute %q requires a []byte value", attrDef.Name)
+	default:
+		if len(attrDef.Children) > 0 {
+			return fmt.Errorf("EVS attribute %q with children requires a map[string]any value", attrDef.Name)
 		}
-		inner = raw
+		return fmt.Errorf("EVS attribute %q requires a []byte value", attrDef.Name)
 	}
 
-	attr, err := NewEVSAttribute(baseType, attrDef.VendorID, attrDef.VendorType, inner)
+	// RFC 6929 Section 2.4: the EVS value carries at least one octet
+	if len(inner) == 0 {
+		return nil
+	}
+	if isEVSCatchAll(attrDef) {
+		var err error
+		if vendorID, vendorType, inner, err = splitEVSHeader(inner); err != nil {
+			return fmt.Errorf("EVS attribute %q is a catch-all: its value must start with the 4-octet Vendor-Id and 1-octet Vendor-Type", attrDef.Name)
+		}
+	}
+
+	if IsLongExtendedBaseType(baseType) {
+		attrs, err := NewLongEVSAttributes(baseType, vendorID, vendorType, inner)
+		if err != nil {
+			return err
+		}
+		for _, attr := range attrs {
+			p.AddAttribute(attr)
+		}
+		return nil
+	}
+
+	attr, err := NewEVSAttribute(baseType, vendorID, vendorType, inner)
 	if err != nil {
 		return err
 	}
@@ -1244,9 +1490,12 @@ func (p *Packet) processEnumeratedValue(value any, attrDef *AttributeDefinition)
 }
 
 // encodeAttributeValue encodes a value based on the attribute data type.
-// Container types (tlv, struct) are encoded from a map[string]any of child values;
-// scalar types fall through to EncodeValue.
+// Container types (tlv, struct) are encoded from a map[string]any of child values,
+// or taken as already-encoded []byte; scalar types fall through to EncodeValue.
 func (p *Packet) encodeAttributeValue(value any, attrDef *AttributeDefinition) ([]byte, error) {
+	if raw, ok := value.([]byte); ok && (attrDef.DataType == DataTypeTLV || attrDef.DataType == DataTypeStruct) {
+		return raw, nil
+	}
 	switch attrDef.DataType {
 	case DataTypeTLV:
 		children, ok := value.(map[string]any)
@@ -1618,12 +1867,27 @@ func (p *Packet) addArrayAttribute(attrDef *AttributeDefinition, value any, tag 
 		if err != nil {
 			return fmt.Errorf("failed to encode attribute %q: %w", attrDef.Name, err)
 		}
+		if omitEmptyValue(attrDef, attrValue) {
+			continue
+		}
 
 		// Multiline attributes carry long values as multiple instances, each but
 		// the last ending with the continuation marker (observed Junos behavior)
 		if multilineSplittable(attrDef, attrValue, MaxAttributeValueLength) {
 			for _, chunk := range SplitMultilineAttribute(string(attrValue), MaxAttributeValueLength) {
 				p.AddAttribute(NewAttribute(uint8(attrDef.ID), []byte(chunk)))
+			}
+			continue
+		}
+
+		// RFC 8044 Section 3.6: concat values split into consecutive full-size attributes
+		if attrDef.DataType == DataTypeConcat && !attrDef.HasTag && attrDef.Encryption == EncryptionNone {
+			for rest := attrValue; ; rest = rest[MaxAttributeValueLength:] {
+				if len(rest) <= MaxAttributeValueLength {
+					p.AddAttribute(NewAttribute(uint8(attrDef.ID), rest))
+					break
+				}
+				p.AddAttribute(NewAttribute(uint8(attrDef.ID), rest[:MaxAttributeValueLength]))
 			}
 			continue
 		}
@@ -1668,6 +1932,13 @@ func (p *Packet) addArrayAttribute(attrDef *AttributeDefinition, value any, tag 
 		}
 	}
 	return nil
+}
+
+// omitEmptyValue reports whether value would go on the wire empty, which RFC
+// 2865 Section 5 forbids ("omit the entire attribute instead"). Encryption
+// padding and the tag octet keep encrypted and tagged values non-empty.
+func omitEmptyValue(attrDef *AttributeDefinition, value []byte) bool {
+	return len(value) == 0 && attrDef.Encryption == EncryptionNone && !attrDef.HasTag
 }
 
 // encryptedValueLength returns the on-wire size of an attribute value after
@@ -1743,6 +2014,9 @@ func (p *Packet) addVendorArrayAttribute(params vendorAttrParams) error {
 		if err != nil {
 			return fmt.Errorf("failed to encode vendor attribute %q: %w", attrDef.Name, err)
 		}
+		if omitEmptyValue(attrDef, attrValue) {
+			continue
+		}
 
 		// Multiline attributes carry long values as multiple instances, each but
 		// the last ending with the continuation marker (observed Junos behavior)
@@ -1811,6 +2085,7 @@ func (p *Packet) ListAttributes() []string {
 		}
 	}
 
+	extDefs := p.extendedDefs()
 	for i, attr := range p.Attributes {
 		if attr.Type == AttributeTypeVendorSpecific {
 			vas, err := p.getParsedVSAs(i, attr)
@@ -1827,7 +2102,7 @@ func (p *Packet) ListAttributes() []string {
 
 		// RFC 6929 extended attributes are listed under their extended-type
 		// definition when the dictionary has one, else under the base type
-		if def := p.extendedDefFor(attr); def != nil {
+		if def := extDefs[i]; def != nil {
 			addName(def.Name)
 			continue
 		}
@@ -1857,8 +2132,17 @@ func (p *Packet) GetAttribute(name string) []AttributeValue {
 		if attrDef.Extended {
 			return p.getExtendedAttribute(attrDef)
 		}
+		prevMatched := false
 		for _, attr := range p.Attributes {
-			if attr.Type == uint8(attrDef.ID) {
+			matched := attr.Type == uint8(attrDef.ID)
+			joinRun := matched && prevMatched && attrDef.DataType == DataTypeConcat
+			prevMatched = matched
+			if joinRun {
+				last := &result[len(result)-1]
+				last.Value = slices.Concat(last.Value, p.decryptedAttributeValue(attr, attrDef, attr.Value))
+				continue
+			}
+			if matched {
 				// For tagged attributes (HasTag=true), a first octet of 0x00-0x1F is
 				// the tag; RFC 2868 Section 3 treats a greater first octet as part
 				// of the attribute data, sent without a tag octet
@@ -1982,7 +2266,13 @@ func (p *Packet) decryptedAttributeValue(attr *Attribute, attrDef *AttributeDefi
 
 // GetAttributes returns the packet as a flat attribute map: attribute name (with
 // a ":tag" suffix when tagged) to the slice of values present. Container
-// attributes are expanded so each child appears under its own flat child name.
+// attributes are expanded so each child appears under its own flat child name;
+// TLV children nest to any depth and only leaves appear (struct and EVS
+// children expand one level), with one value per Array element and per
+// instance in wire order. When SetAttributes could not rebuild the same bytes
+// from those leaves (instances that omit a child, multi-instance Array shapes,
+// several struct or EVS instances, undecodable values), the attribute appears
+// whole under its own name instead, so the flat map always copies exactly.
 // Values use the native decoded Go type for scalars; unknown attributes are
 // skipped.
 func (p *Packet) GetAttributes() map[string][]AttributeValue {
@@ -1992,37 +2282,92 @@ func (p *Packet) GetAttributes() map[string][]AttributeValue {
 	}
 
 	for _, name := range p.ListAttributes() {
-		for _, av := range p.GetAttribute(name) {
-			// Expand container attributes into their flat child keys. Each child
-			// is surfaced as its own AttributeValue so metadata is preserved. A
-			// container with no declared children (for example a raw EVS) is a
-			// scalar in the flat view.
-			isContainer := av.DataType == DataTypeTLV || av.DataType == DataTypeStruct || av.DataType == DataTypeEVS
-			if isContainer && av.def != nil && len(av.def.Children) > 0 {
-				for _, child := range p.containerChildValues(av) {
-					key := child.Name
-					if av.Tag != 0 {
-						key = fmt.Sprintf("%s:%d", child.Name, av.Tag)
-					}
-					out[key] = append(out[key], child)
-				}
+		avs := p.GetAttribute(name)
+		leaves := p.flatLeaves(avs)
+		for i, av := range avs {
+			if leaves == nil {
+				key := flatKey(av.Name, av.Tag)
+				out[key] = append(out[key], av)
 				continue
 			}
-
-			key := av.Name
-			if av.Tag != 0 {
-				key = fmt.Sprintf("%s:%d", av.Name, av.Tag)
+			for _, child := range leaves[i] {
+				key := flatKey(child.Name, av.Tag)
+				out[key] = append(out[key], child)
 			}
-			out[key] = append(out[key], av)
 		}
 	}
 
 	return out
 }
 
+func flatKey(name string, tag uint8) string {
+	if tag == 0 {
+		return name
+	}
+	return fmt.Sprintf("%s:%d", name, tag)
+}
+
+// flatLeaves returns the flat child values of each container instance in avs,
+// or nil when avs are not containers with declared children or when
+// SetAttributes would not rebuild the same instances from those leaves.
+func (p *Packet) flatLeaves(avs []AttributeValue) [][]AttributeValue {
+	if len(avs) == 0 || avs[0].def == nil || len(avs[0].def.Children) == 0 {
+		return nil
+	}
+	switch avs[0].DataType {
+	case DataTypeTLV, DataTypeStruct, DataTypeEVS:
+	default:
+		return nil
+	}
+
+	leaves := make([][]AttributeValue, len(avs))
+	byTag := make(map[uint8][]int)
+	for i, av := range avs {
+		leaves[i] = p.containerChildValues(av)
+		if len(leaves[i]) == 0 {
+			return nil
+		}
+		byTag[av.Tag] = append(byTag[av.Tag], i)
+	}
+	for _, idx := range byTag {
+		if !leavesRebuild(avs, leaves, idx) {
+			return nil
+		}
+	}
+	return leaves
+}
+
+// leavesRebuild reports whether SetAttributes, given the leaves of the
+// instances idx, rebuilds exactly those instances. Struct and EVS children take
+// one value each, so only a single instance rebuilds.
+func leavesRebuild(avs []AttributeValue, leaves [][]AttributeValue, idx []int) bool {
+	def := avs[idx[0]].def
+	if def.DataType != DataTypeTLV {
+		return len(idx) == 1
+	}
+	values := make(map[string][]any)
+	for _, i := range idx {
+		for _, leaf := range leaves[i] {
+			values[leaf.Name] = append(values[leaf.Name], leaf.Decoded())
+		}
+	}
+	instances, err := containerInstances(def, values)
+	if err != nil || len(instances) != len(idx) {
+		return false
+	}
+	for j, inst := range instances {
+		encoded, err := EncodeTLV(def, inst)
+		if err != nil || !bytes.Equal(encoded, avs[idx[j]].Value) {
+			return false
+		}
+	}
+	return true
+}
+
 // containerChildValues decodes a container attribute (struct/tlv/evs) into a
 // slice of child AttributeValues, each carrying its own name, data type, and
-// raw bytes so the flat map preserves per-child metadata.
+// raw bytes so the flat map preserves per-child metadata. A TLV attribute is
+// expanded to its leaves at any depth.
 func (p *Packet) containerChildValues(av AttributeValue) []AttributeValue {
 	if av.def == nil {
 		return nil
@@ -2034,23 +2379,55 @@ func (p *Packet) containerChildValues(av AttributeValue) []AttributeValue {
 	}
 
 	result := make([]AttributeValue, 0, len(raw))
+	if av.DataType == DataTypeTLV {
+		return appendTLVLeaves(result, av, av.def, raw)
+	}
 	for _, childDef := range av.def.Children {
 		decoded, ok := raw[childDef.Name]
 		if !ok {
 			continue
 		}
-		result = append(result, AttributeValue{
-			Name:       childDef.Name,
-			DataType:   childDef.DataType,
-			Value:      encodeContainerChild(childDef, decoded, raw),
-			IsVSA:      av.IsVSA,
-			VendorID:   av.VendorID,
-			VendorType: av.VendorType,
-			def:        childDef,
-			decoded:    decoded,
-		})
+		result = append(result, containerChildValue(av, childDef, decoded, raw))
 	}
 	return result
+}
+
+// appendTLVLeaves appends the leaves of one decoded TLV level, descending into
+// nested TLV children. An Array child yields one value per element in wire
+// order, so leaves below an Array container follow instance order.
+func appendTLVLeaves(out []AttributeValue, av AttributeValue, parent *AttributeDefinition, level map[string]any) []AttributeValue {
+	for _, childDef := range parent.Children {
+		decoded, ok := level[childDef.Name]
+		if !ok {
+			continue
+		}
+		elems := []any{decoded}
+		if list, isList := decoded.([]any); isList && childDef.Array {
+			elems = list
+		}
+		for _, elem := range elems {
+			if sub, isMap := elem.(map[string]any); isMap && childDef.DataType == DataTypeTLV && len(childDef.Children) > 0 {
+				out = appendTLVLeaves(out, av, childDef, sub)
+				continue
+			}
+			out = append(out, containerChildValue(av, childDef, elem, level))
+		}
+	}
+	return out
+}
+
+// containerChildValue builds the flat view of one decoded child of av.
+func containerChildValue(av AttributeValue, childDef *AttributeDefinition, decoded any, siblings map[string]any) AttributeValue {
+	return AttributeValue{
+		Name:       childDef.Name,
+		DataType:   childDef.DataType,
+		Value:      encodeContainerChild(childDef, decoded, siblings),
+		IsVSA:      av.IsVSA,
+		VendorID:   av.VendorID,
+		VendorType: av.VendorType,
+		def:        childDef,
+		decoded:    decoded,
+	}
 }
 
 // encodeContainerChild re-encodes a decoded container child to raw bytes for
@@ -2098,29 +2475,20 @@ func (p *Packet) getExtendedAttribute(attrDef *AttributeDefinition) []AttributeV
 
 	var result []AttributeValue
 
-	// Extended-Vendor-Specific: match on base type, EVS extended type, and the
-	// vendor ID/type, surfacing the inner value with the vendor header stripped.
-	if attrDef.DataType == DataTypeEVS {
-		for _, attr := range p.Attributes {
-			if attr.Type != baseType {
-				continue
-			}
-			vendorID, vendorType, value, err := ParseEVS(attr)
-			if err != nil || vendorID != attrDef.VendorID || vendorType != attrDef.VendorType {
-				continue
-			}
-			av := p.newExtendedValue(attrDef, baseType, value)
-			av.IsVSA = true
-			av.VendorID = vendorID
-			av.VendorType = uint32(vendorType)
-			result = append(result, av)
-		}
-		return result
-	}
+	isEVS := attrDef.DataType == DataTypeEVS
 
 	if !IsLongExtendedBaseType(baseType) {
 		for _, attr := range p.Attributes {
 			if attr.Type != baseType {
+				continue
+			}
+			// Extended-Vendor-Specific: match on base type, EVS extended type, and the
+			// vendor ID/type, surfacing the inner value with the vendor header stripped.
+			if isEVS {
+				vendorID, vendorType, value, err := ParseEVS(attr)
+				if err == nil && p.evsResolvesTo(attrDef, vendorID, vendorType) {
+					result = append(result, p.newEVSValue(attrDef, baseType, vendorID, vendorType, value))
+				}
 				continue
 			}
 			et, value, err := ParseExtendedAttribute(attr)
@@ -2132,7 +2500,33 @@ func (p *Packet) getExtendedAttribute(attrDef *AttributeDefinition) []AttributeV
 		return result
 	}
 
-	// Long extended: reassemble fragments that share the same extended type.
+	p.eachLongExtendedChain(baseType, extType, func(_, _ int, value []byte) bool {
+		if !isEVS {
+			result = append(result, p.newExtendedValue(attrDef, baseType, value))
+			return true
+		}
+		// RFC 6929 Section 2.4: only the first fragment carries the vendor header,
+		// so it is split from the reassembled chain.
+		vendorID, vendorType, inner, err := splitEVSHeader(value)
+		if err == nil && p.evsResolvesTo(attrDef, vendorID, vendorType) {
+			result = append(result, p.newEVSValue(attrDef, baseType, vendorID, vendorType, inner))
+		}
+		return true
+	})
+	return result
+}
+
+// evsResolvesTo reports whether an EVS vendor header resolves to attrDef, so a
+// VendorID 0 catch-all collects only the EVS no vendor definition claims.
+func (p *Packet) evsResolvesTo(attrDef *AttributeDefinition, vendorID uint32, vendorType uint8) bool {
+	def, _ := p.Dict.lookupEVS(attrDef.ID, vendorID, vendorType)
+	return def == attrDef
+}
+
+// eachLongExtendedChain reassembles the long extended fragment chains of extType
+// on baseType and calls fn for each valid chain with the indices of its first and
+// last fragment in p.Attributes and its joined value; fn returns false to stop.
+func (p *Packet) eachLongExtendedChain(baseType, extType uint8, fn func(first, last int, value []byte) bool) {
 	// RFC 6929 Section 2.2: receivers MUST process fragments mixed with
 	// attributes of a DIFFERENT Type (proxies may reorder those), so only a
 	// same-base-type attribute that is not the chain's continuation breaks
@@ -2141,9 +2535,10 @@ func (p *Packet) getExtendedAttribute(attrDef *AttributeDefinition) []AttributeV
 	// invalid attribute and is discarded in full (Section 2.8), including
 	// its remaining fragments, which must not surface as truncated values.
 	var buf []byte
+	first := 0
 	collecting := false // accumulating a valid chain for extType
 	skipping := false   // discarding the remainder of an invalidated chain
-	for _, attr := range p.Attributes {
+	for i, attr := range p.Attributes {
 		if attr.Type != baseType {
 			continue // different Type never interrupts a chain
 		}
@@ -2177,17 +2572,20 @@ func (p *Packet) getExtendedAttribute(attrDef *AttributeDefinition) []AttributeV
 			continue
 		}
 
+		if !collecting {
+			first = i
+		}
 		buf = append(buf, value...)
 		collecting = true
 		if !more {
-			result = append(result, p.newExtendedValue(attrDef, baseType, buf))
+			if !fn(first, i, buf) {
+				return
+			}
 			buf = nil
 			collecting = false
 		}
 	}
 	// A dangling chain (More never cleared) is invalid and discarded.
-
-	return result
 }
 
 // newExtendedValue builds an AttributeValue for a reassembled extended attribute.
@@ -2200,6 +2598,21 @@ func (p *Packet) newExtendedValue(attrDef *AttributeDefinition, baseType uint8, 
 		Multiline: attrDef.Multiline,
 		def:       attrDef,
 	}
+}
+
+// newEVSValue builds an AttributeValue for an Extended-Vendor-Specific attribute
+// whose vendor header has been stripped from value. A catch-all keeps the
+// header in its value so the value can be sent again unchanged.
+func (p *Packet) newEVSValue(attrDef *AttributeDefinition, baseType uint8, vendorID uint32, vendorType uint8, value []byte) AttributeValue {
+	if isEVSCatchAll(attrDef) {
+		header := binary.BigEndian.AppendUint32(make([]byte, 0, EVSVendorHeaderLength+len(value)), vendorID)
+		value = append(append(header, vendorType), value...)
+	}
+	av := p.newExtendedValue(attrDef, baseType, value)
+	av.IsVSA = true
+	av.VendorID = vendorID
+	av.VendorType = uint32(vendorType)
+	return av
 }
 
 // GetAttributeString returns the attribute value(s) as a string.

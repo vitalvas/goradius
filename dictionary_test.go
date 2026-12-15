@@ -100,7 +100,7 @@ func TestDictionaryRejectsUnencodableDefinitions(t *testing.T) {
 		assert.Error(t, err)
 	})
 
-	t.Run("EVS requires a short extended base type", func(t *testing.T) {
+	t.Run("EVS accepts a long extended base type", func(t *testing.T) {
 		dict := NewDictionary()
 		err := dict.AddStandardAttributes([]*AttributeDefinition{{
 			ID:       extID(245, EVSExtendedType),
@@ -108,7 +108,26 @@ func TestDictionaryRejectsUnencodableDefinitions(t *testing.T) {
 			DataType: DataTypeEVS,
 			Extended: true,
 		}})
-		assert.Error(t, err)
+		require.NoError(t, err)
+	})
+
+	t.Run("EVS requires an extended base type", func(t *testing.T) {
+		for _, tc := range []struct {
+			def     *AttributeDefinition
+			wantErr string
+		}{
+			{
+				def:     &AttributeDefinition{ID: EVSExtendedType, Name: "plain-evs", DataType: DataTypeEVS},
+				wantErr: `EVS attribute "plain-evs" must be marked extended`,
+			},
+			{
+				def:     &AttributeDefinition{ID: extID(26, EVSExtendedType), Name: "vsa-base-evs", DataType: DataTypeEVS, Extended: true},
+				wantErr: `extended attribute "vsa-base-evs" has invalid packed ID 6682`,
+			},
+		} {
+			err := NewDictionary().AddStandardAttributes([]*AttributeDefinition{tc.def})
+			require.EqualError(t, err, tc.wantErr)
+		}
 	})
 
 	t.Run("invalid vendor format", func(t *testing.T) {
@@ -1035,6 +1054,89 @@ func TestAddStandardAttributesDuplicateWithinBatch(t *testing.T) {
 	})
 }
 
+func evsDef(name string, vendorID uint32, vendorType uint8) *AttributeDefinition {
+	return &AttributeDefinition{
+		ID:         extID(241, EVSExtendedType),
+		Name:       name,
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   vendorID,
+		VendorType: vendorType,
+	}
+}
+
+func TestAddStandardAttributesEVSKeyedByVendor(t *testing.T) {
+	t.Run("different vendors across calls", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{evsDef("evs-a", 9, 1)}))
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{evsDef("evs-b", 311, 1)}))
+	})
+
+	t.Run("different vendors within batch", func(t *testing.T) {
+		require.NoError(t, NewDictionary().AddStandardAttributes([]*AttributeDefinition{
+			evsDef("evs-a", 9, 1),
+			evsDef("evs-b", 311, 1),
+		}))
+	})
+
+	t.Run("same vendor different vendor types", func(t *testing.T) {
+		require.NoError(t, NewDictionary().AddStandardAttributes([]*AttributeDefinition{
+			evsDef("evs-a", 9, 1),
+			evsDef("evs-b", 9, 2),
+		}))
+	})
+
+	t.Run("same key across calls", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{evsDef("evs-a", 9, 1)}))
+		err := dict.AddStandardAttributes([]*AttributeDefinition{evsDef("evs-b", 9, 1)})
+		require.EqualError(t, err, `duplicate EVS attribute (id 61722, vendor 9, vendor-type 1): "evs-a" and "evs-b"`)
+	})
+
+	t.Run("same key within batch", func(t *testing.T) {
+		err := NewDictionary().AddStandardAttributes([]*AttributeDefinition{
+			evsDef("evs-a", 9, 1),
+			evsDef("evs-b", 9, 1),
+		})
+		require.EqualError(t, err, `duplicate EVS attribute (id 61722, vendor 9, vendor-type 1): "evs-a" and "evs-b"`)
+	})
+
+	t.Run("non-EVS on the EVS packed ID conflicts", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{evsDef("evs-a", 9, 1)}))
+		err := dict.AddStandardAttributes([]*AttributeDefinition{
+			{ID: extID(241, EVSExtendedType), Name: "plain-26", DataType: DataTypeOctets, Extended: true},
+		})
+		require.EqualError(t, err, `duplicate standard attribute ID 61722: "evs-a" and "plain-26"`)
+
+		err = NewDictionary().AddStandardAttributes([]*AttributeDefinition{
+			{ID: extID(241, EVSExtendedType), Name: "plain-26", DataType: DataTypeOctets, Extended: true},
+			evsDef("evs-a", 9, 1),
+		})
+		require.EqualError(t, err, "duplicate attribute ID 61722 within batch")
+	})
+
+	t.Run("duplicate non-EVS extended ID still errors", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{
+			{ID: extID(241, 5), Name: "ext-a", DataType: DataTypeOctets, Extended: true},
+		}))
+		err := dict.AddStandardAttributes([]*AttributeDefinition{
+			{ID: extID(241, 5), Name: "ext-b", DataType: DataTypeOctets, Extended: true},
+		})
+		require.EqualError(t, err, `duplicate standard attribute ID 61701: "ext-a" and "ext-b"`)
+	})
+
+	t.Run("lookup by ID returns the first EVS definition", func(t *testing.T) {
+		dict := NewDictionary()
+		first := evsDef("evs-a", 9, 1)
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{first, evsDef("evs-b", 311, 1)}))
+		attr, ok := dict.LookupStandardByID(extID(241, EVSExtendedType))
+		require.True(t, ok)
+		assert.Same(t, first, attr)
+	})
+}
+
 func TestAddVendorDuplicateWithinBatch(t *testing.T) {
 	t.Run("duplicate name", func(t *testing.T) {
 		err := NewDictionary().AddVendor(&VendorDefinition{
@@ -1060,6 +1162,18 @@ func TestAddVendorDuplicateWithinBatch(t *testing.T) {
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "duplicate attribute ID")
+	})
+
+	t.Run("duplicate EVS ID", func(t *testing.T) {
+		err := NewDictionary().AddVendor(&VendorDefinition{
+			ID:   9,
+			Name: "dup-vendor",
+			Attributes: []*AttributeDefinition{
+				{ID: 1, Name: "evs-attr-a", DataType: DataTypeEVS, VendorID: 9, VendorType: 1},
+				{ID: 1, Name: "evs-attr-b", DataType: DataTypeEVS, VendorID: 9, VendorType: 2},
+			},
+		})
+		require.EqualError(t, err, "duplicate attribute ID 1 within batch")
 	})
 }
 

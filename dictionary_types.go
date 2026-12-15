@@ -12,6 +12,8 @@ const (
 	DataTypeIPv6Addr   DataType = "ipv6addr" // IPv6 address (RFC 6929)
 	DataTypeIPv6Prefix DataType = "ipv6prefix"
 	DataTypeIfID       DataType = "ifid"
+	DataTypeIPv4Prefix DataType = "ipv4prefix" // RFC 8044 Section 3.11
+	DataTypeConcat     DataType = "concat"     // RFC 8044 Section 3.6
 	DataTypeTLV        DataType = "tlv"
 	DataTypeStruct     DataType = "struct" // Fixed-layout sequence of sub-attributes (RFC 6929 struct)
 	DataTypeEVS        DataType = "evs"    // Extended-Vendor-Specific container (RFC 6929 Section 2.5)

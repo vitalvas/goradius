@@ -1,6 +1,7 @@
 package goradius
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -160,6 +161,80 @@ func DecodeIPv6Addr(data []byte) (net.IP, error) {
 		return nil, fmt.Errorf("invalid IPv6 address length: %d", len(data))
 	}
 	return net.IP(data), nil
+}
+
+// EncodeIPv4Prefix encodes an IPv4 prefix per RFC 8044 Section 3.11:
+// Reserved(1, zero) + Prefix-Length(1) + Prefix (4 octets).
+func EncodeIPv4Prefix(prefix *net.IPNet) ([]byte, error) {
+	if prefix == nil {
+		return nil, fmt.Errorf("nil IPv4 prefix")
+	}
+
+	ones, bits := prefix.Mask.Size()
+	if bits != 32 {
+		return nil, fmt.Errorf("not an IPv4 prefix: mask is %d bits", bits)
+	}
+
+	ip := prefix.IP.To4()
+	if ip == nil {
+		return nil, fmt.Errorf("not an IPv4 prefix address")
+	}
+
+	ip = ip.Mask(prefix.Mask)
+	if ip.Equal(net.IPv4zero) && ones != 32 {
+		return nil, fmt.Errorf("IPv4 prefix 0.0.0.0 requires prefix length 32, got %d", ones)
+	}
+
+	out := make([]byte, 6)
+	out[1] = byte(ones)
+	copy(out[2:], ip)
+	return out, nil
+}
+
+// DecodeIPv4Prefix decodes an IPv4 prefix per RFC 8044 Section 3.11.
+func DecodeIPv4Prefix(data []byte) (*net.IPNet, error) {
+	if len(data) != 6 {
+		return nil, fmt.Errorf("invalid IPv4 prefix length: %d", len(data))
+	}
+	if data[0] != 0 {
+		return nil, fmt.Errorf("IPv4 prefix reserved octet must be zero: %d", data[0])
+	}
+
+	prefixLen := int(data[1])
+	if prefixLen > 32 {
+		return nil, fmt.Errorf("invalid IPv4 prefix length value: %d", prefixLen)
+	}
+
+	mask := net.CIDRMask(prefixLen, 32)
+	ip := net.IP(data[2:6])
+	if !ip.Equal(ip.Mask(mask)) {
+		return nil, fmt.Errorf("IPv4 prefix has non-zero bits outside prefix length %d", prefixLen)
+	}
+	if ip.Equal(net.IPv4zero) && prefixLen != 32 {
+		return nil, fmt.Errorf("IPv4 prefix 0.0.0.0 requires prefix length 32, got %d", prefixLen)
+	}
+
+	return &net.IPNet{IP: bytes.Clone(ip), Mask: mask}, nil
+}
+
+func encodeIPv4PrefixValue(value any) ([]byte, error) {
+	switch v := value.(type) {
+	case *net.IPNet:
+		return EncodeIPv4Prefix(v)
+	case string:
+		_, prefix, err := net.ParseCIDR(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid IPv4 prefix %q: %w", v, err)
+		}
+		return EncodeIPv4Prefix(prefix)
+	case []byte:
+		// Raw form accepted for compatibility with the former octets definition.
+		if _, err := DecodeIPv4Prefix(v); err != nil {
+			return nil, err
+		}
+		return v, nil
+	}
+	return nil, fmt.Errorf("expected *net.IPNet, string or []byte for ipv4prefix data type")
 }
 
 // EncodeIPv6Prefix encodes an IPv6 prefix per RFC 3162 Section 2.3:
@@ -336,6 +411,9 @@ func EncodeValue(value any, dataType DataType) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("expected *net.IPNet or string for ipv6prefix data type")
 
+	case DataTypeIPv4Prefix:
+		return encodeIPv4PrefixValue(value)
+
 	case DataTypeIfID:
 		if ifid, ok := value.([]byte); ok {
 			return EncodeIfID(ifid)
@@ -352,7 +430,7 @@ func EncodeValue(value any, dataType DataType) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("expected time.Time for date data type")
 
-	case DataTypeOctets, DataTypeABinary:
+	case DataTypeOctets, DataTypeConcat, DataTypeABinary:
 		if data, ok := value.([]byte); ok {
 			return EncodeOctets(data), nil
 		}
@@ -519,13 +597,16 @@ func DecodeValue(data []byte, dataType DataType) (any, error) {
 	case DataTypeIPv6Prefix:
 		return DecodeIPv6Prefix(data)
 
+	case DataTypeIPv4Prefix:
+		return DecodeIPv4Prefix(data)
+
 	case DataTypeIfID:
 		return DecodeIfID(data)
 
 	case DataTypeDate:
 		return DecodeDate(data)
 
-	case DataTypeOctets, DataTypeABinary:
+	case DataTypeOctets, DataTypeConcat, DataTypeABinary:
 		return DecodeOctets(data), nil
 
 	case DataTypeByte:

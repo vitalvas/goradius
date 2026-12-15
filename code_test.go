@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCodeIsRequest(t *testing.T) {
@@ -27,6 +28,11 @@ func TestCodeIsRequest(t *testing.T) {
 		{CodeDisconnectNAK, false},
 		{CodeCoAACK, false},
 		{CodeCoANAK, false},
+		{CodeProtocolError, false},
+		{CodeAccountingStatus, false},
+		{CodePasswordRequest, false},
+		{CodeEventRequest, false},
+		{CodeIPAddressAllocate, false},
 	}
 
 	for _, tt := range tests {
@@ -55,6 +61,11 @@ func TestCodeIsReply(t *testing.T) {
 		{CodeDisconnectNAK, true},
 		{CodeCoAACK, true},
 		{CodeCoANAK, true},
+		{CodeProtocolError, true},
+		{CodePasswordAck, false},
+		{CodeNASRebootResponse, false},
+		{CodeEventResponse, false},
+		{CodeIPAddressRelease, false},
 	}
 
 	for _, tt := range tests {
@@ -334,6 +345,28 @@ func TestCodeString(t *testing.T) {
 		{CodeCoARequest, "coa-request"},
 		{CodeCoAACK, "coa-ack"},
 		{CodeCoANAK, "coa-nak"},
+		{CodeProtocolError, "protocol-error"},
+		{CodeAccountingStatus, "accounting-status"},
+		{CodePasswordRequest, "password-request"},
+		{CodePasswordAck, "password-ack"},
+		{CodePasswordReject, "password-reject"},
+		{CodeAccountingMessage, "accounting-message"},
+		{CodeResourceFreeRequest, "resource-free-request"},
+		{CodeResourceFreeResponse, "resource-free-response"},
+		{CodeResourceQueryRequest, "resource-query-request"},
+		{CodeResourceQueryResponse, "resource-query-response"},
+		{CodeAlternateResourceReclaimRequest, "alternate-resource-reclaim-request"},
+		{CodeNASRebootRequest, "nas-reboot-request"},
+		{CodeNASRebootResponse, "nas-reboot-response"},
+		{CodeNextPasscode, "next-passcode"},
+		{CodeNewPin, "new-pin"},
+		{CodeTerminateSession, "terminate-session"},
+		{CodePasswordExpired, "password-expired"},
+		{CodeEventRequest, "event-request"},
+		{CodeEventResponse, "event-response"},
+		{CodeIPAddressAllocate, "ip-address-allocate"},
+		{CodeIPAddressRelease, "ip-address-release"},
+		{Code(28), "unknown"},
 		{Code(0), "unknown"},
 		{Code(255), "unknown"},
 	}
@@ -369,6 +402,7 @@ func TestCodeByName(t *testing.T) {
 		}{
 			{"access-request", CodeAccessRequest, true},
 			{"coa-nak", CodeCoANAK, true},
+			{"protocol-error", CodeProtocolError, true},
 			{"unknown", 0, false},
 			{"Access-Request", 0, false},
 			{"", 0, false},
@@ -381,6 +415,45 @@ func TestCodeByName(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestProtocolErrorResponse(t *testing.T) {
+	dict, err := NewDefault()
+	require.NoError(t, err)
+
+	secret := []byte("testing123")
+	reqPkt := NewPacketWithDictionary(CodeAccessRequest, 7, dict)
+	reqPkt.SetAuthenticator(reqPkt.CalculateRequestAuthenticator(secret))
+
+	resp := NewResponse(&Request{packet: reqPkt, Secret: SecretResponse{Secret: secret}})
+	resp.SetCode(CodeProtocolError)
+	require.NoError(t, resp.SetAttributes(map[string][]any{
+		"original-packet-code": {"access-request"},
+		"error-cause":          {"response-too-big"},
+	}))
+
+	resp.packet.SetAuthenticator(resp.packet.CalculateResponseAuthenticator(secret, reqPkt.Authenticator))
+	data, err := resp.packet.Encode()
+	require.NoError(t, err)
+
+	got, err := Decode(data)
+	require.NoError(t, err)
+	assert.Equal(t, CodeProtocolError, got.Code)
+	assert.Equal(t, uint8(7), got.Identifier)
+	assert.Equal(t, got.Authenticator, got.CalculateResponseAuthenticator(secret, reqPkt.Authenticator))
+
+	got.Dict = dict
+	for name, want := range map[string]string{
+		"original-packet-code": "access-request",
+		"error-cause":          "response-too-big",
+	} {
+		vals := got.GetAttribute(name)
+		require.Len(t, vals, 1)
+		assert.Equal(t, want, vals[0].String())
+	}
+
+	_, err = NewPacket(CodeProtocolError, 1).Encode()
+	assert.NoError(t, err)
 }
 
 func FuzzCodeByName(f *testing.F) {

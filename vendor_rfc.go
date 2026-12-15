@@ -39,19 +39,25 @@ var StandardRFCAttributes = []*AttributeDefinition{
 		DataType: DataTypeInteger,
 		Usage:    UsageAccessRequest | UsageAccessAccept | UsageAccountingRequest | UsageCoARequest | UsageCoANAK,
 		Values: map[string]uint32{
-			"login-user":              1,  // RFC2865
-			"framed-user":             2,  // RFC2865
-			"callback-login-user":     3,  // RFC2865
-			"callback-framed-user":    4,  // RFC2865
-			"outbound-user":           5,  // RFC2865
-			"administrative-user":     6,  // RFC2865
-			"nas-prompt-user":         7,  // RFC2865
-			"authenticate-only":       8,  // RFC2865
-			"callback-nas-prompt":     9,  // RFC2865
-			"call-check":              10, // RFC2865
-			"callback-administrative": 11, // RFC2865
-			"authorize-only":          17, // RFC2865
-			"framed-management":       18, // RFC2865
+			"login-user":               1,  // RFC2865
+			"framed-user":              2,  // RFC2865
+			"callback-login-user":      3,  // RFC2865
+			"callback-framed-user":     4,  // RFC2865
+			"outbound-user":            5,  // RFC2865
+			"administrative-user":      6,  // RFC2865
+			"nas-prompt-user":          7,  // RFC2865
+			"authenticate-only":        8,  // RFC2865
+			"callback-nas-prompt":      9,  // RFC2865
+			"call-check":               10, // RFC2865
+			"callback-administrative":  11, // RFC2865
+			"authorize-only":           17, // RFC2865
+			"framed-management":        18, // RFC2865
+			"voice":                    12, // IANA
+			"fax":                      13, // IANA
+			"modem-relay":              14, // IANA
+			"iapp-register":            15, // IANA
+			"iapp-ap-check":            16, // IANA
+			"additional-authorization": 19, // RFC7499
 		},
 	},
 	{ // RFC2865
@@ -66,6 +72,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 			"gandalf-slml":      4, // RFC2865
 			"xylogics-ipx-slip": 5, // RFC2865
 			"x.75-synchronous":  6, // RFC2865
+			"gprs-pdp-context":  7, // IANA
 		},
 	},
 	{ // RFC2865
@@ -298,6 +305,8 @@ var StandardRFCAttributes = []*AttributeDefinition{
 			"tunnel-link-stop":   13, // RFC2866
 			"tunnel-link-reject": 14, // RFC2866
 			"failed":             15, // RFC2866
+			"subsystem-on":       18, // IANA
+			"subsystem-off":      19, // IANA
 		},
 	},
 	{ // RFC2866
@@ -382,6 +391,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 			"reauthentication-failure": 20, // RFC2866
 			"port-reinit":              21, // RFC2866
 			"port-disabled":            22, // RFC2866
+			"lost-power":               23, // IANA
 		},
 	},
 	{ // RFC2866
@@ -454,33 +464,50 @@ var StandardRFCAttributes = []*AttributeDefinition{
 		DataType: DataTypeInteger,
 		Usage:    UsageAccessRequest | UsageAccountingRequest | UsageCoARequest,
 		Values: map[string]uint32{
-			"async":              0,  // RFC2865
-			"sync":               1,  // RFC2865
-			"isdn":               2,  // RFC2865
-			"isdn-v120":          3,  // RFC2865
-			"isdn-v110":          4,  // RFC2865
-			"virtual":            5,  // RFC2865
-			"piafs":              6,  // RFC2865
-			"hdlc-clear-channel": 7,  // RFC2865
-			"x.25":               8,  // RFC2865
-			"x.75":               9,  // RFC2865
-			"g.3-fax":            10, // RFC2865
-			"sdsl":               11, // RFC2865
-			"adsl-cap":           12, // RFC2865
-			"adsl-dmt":           13, // RFC2865
-			"idsl":               14, // RFC2865
-			"ethernet":           15, // RFC2865
-			"xdsl":               16, // RFC2865
-			"cable":              17, // RFC2865
-			"wireless-other":     18, // RFC2865
-			"wireless-802.11":    19, // RFC2865
-			"token-ring":         20, // RFC2865
-			"fddi":               21, // RFC2865
-			"pppoa":              30, // RFC2865
-			"pppoeoa":            31, // RFC2865
-			"pppoeoe":            32, // RFC2865
-			"pppoeovlan":         33, // RFC2865
-			"pppoeoqinq":         34, // RFC2865
+			"async":                            0,  // RFC2865
+			"sync":                             1,  // RFC2865
+			"isdn":                             2,  // RFC2865
+			"isdn-v120":                        3,  // RFC2865
+			"isdn-v110":                        4,  // RFC2865
+			"virtual":                          5,  // RFC2865
+			"piafs":                            6,  // RFC2865
+			"hdlc-clear-channel":               7,  // RFC2865
+			"x.25":                             8,  // RFC2865
+			"x.75":                             9,  // RFC2865
+			"g.3-fax":                          10, // RFC2865
+			"sdsl":                             11, // RFC2865
+			"adsl-cap":                         12, // RFC2865
+			"adsl-dmt":                         13, // RFC2865
+			"idsl":                             14, // RFC2865
+			"ethernet":                         15, // RFC2865
+			"xdsl":                             16, // RFC2865
+			"cable":                            17, // RFC2865
+			"wireless-other":                   18, // RFC2865
+			"wireless-802.11":                  19, // RFC2865
+			"token-ring":                       20, // RFC2865
+			"fddi":                             21, // RFC2865
+			"pppoa":                            30, // RFC2865
+			"pppoeoa":                          31, // RFC2865
+			"pppoeoe":                          32, // RFC2865
+			"pppoeovlan":                       33, // RFC2865
+			"pppoeoqinq":                       34, // RFC2865
+			"wireless-cdma2000":                22, // IANA
+			"wireless-umts":                    23, // IANA
+			"wireless-1x-ev":                   24, // IANA
+			"iapp":                             25, // IANA
+			"fttp-fiber-to-the-premises":       26, // IANA
+			"wireless-ieee-802.16":             27, // IANA
+			"wireless-ieee-802.20":             28, // IANA
+			"wireless-ieee-802.22":             29, // IANA
+			"xpon-passive-optical-network":     35, // IANA
+			"wireless-xgp":                     36, // IANA
+			"wimax-pre-release-8-iwk-function": 37, // IANA
+			"wimax-wifi-iwk":                   38, // IANA
+			"wimax-sff":                        39, // IANA
+			"wimax-ha-lma":                     40, // IANA
+			"wimax-dhcp":                       41, // IANA
+			"wimax-lbs":                        42, // IANA
+			"wimax-wvs":                        43, // IANA
 		},
 	},
 	{ // RFC2865
@@ -636,7 +663,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	{ // RFC2869
 		ID:       79,
 		Name:     "eap-message",
-		DataType: DataTypeOctets,
+		DataType: DataTypeConcat,
 		Usage:    UsageAccessRequest | UsageAccessAccept | UsageAccessReject | UsageAccessChallenge | UsageCoARequest | UsageCoAACK | UsageDisconnectRequest | UsageDisconnectACK,
 	},
 	{ // RFC2869
@@ -836,7 +863,15 @@ var StandardRFCAttributes = []*AttributeDefinition{
 					"geospatial-location": 1,
 				},
 			},
-			{ID: 3, Name: "location-information-entity", DataType: DataTypeByte},
+			{
+				ID:       3,
+				Name:     "location-information-entity",
+				DataType: DataTypeByte,
+				Values: map[string]uint32{
+					"location-of-the-users-client-device": 0, // RFC5580
+					"location-of-the-radius-client":       1, // RFC5580
+				},
+			},
 			{ID: 4, Name: "location-information-sighting-time", DataType: DataTypeInteger64},
 			{ID: 5, Name: "location-information-ttl", DataType: DataTypeInteger64},
 			{ID: 6, Name: "location-information-method", DataType: DataTypeString},
@@ -856,7 +891,14 @@ var StandardRFCAttributes = []*AttributeDefinition{
 		Name:     "basic-location-policy-rules",
 		DataType: DataTypeStruct,
 		Children: []*AttributeDefinition{
-			{ID: 1, Name: "basic-location-policy-rules-flags", DataType: DataTypeShort},
+			{
+				ID:       1,
+				Name:     "basic-location-policy-rules-flags",
+				DataType: DataTypeShort,
+				Values: map[string]uint32{
+					"retransmission-allowed": 32768, // RFC5580
+				},
+			},
 			{ID: 2, Name: "basic-location-policy-rules-retention-expires", DataType: DataTypeInteger64},
 			{ID: 3, Name: "basic-location-policy-rules-note-well", DataType: DataTypeString},
 		},
@@ -888,7 +930,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	},
 	{ // RFC5607
 		ID:       133,
-		Name:     "framed-management",
+		Name:     "framed-management-protocol",
 		DataType: DataTypeInteger,
 		Values: map[string]uint32{
 			"snmp":      1, // RFC5607
@@ -913,8 +955,8 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	},
 	{ID: 135, Name: "management-policy-id", DataType: DataTypeString},                 // RFC5607
 	{ID: 136, Name: "management-privilege-level", DataType: DataTypeInteger},          // RFC5607
-	{ID: 137, Name: "pkm-ss-cert", DataType: DataTypeOctets},                          // RFC5904
-	{ID: 138, Name: "pkm-ca-cert", DataType: DataTypeOctets},                          // RFC5904
+	{ID: 137, Name: "pkm-ss-cert", DataType: DataTypeConcat},                          // RFC5904
+	{ID: 138, Name: "pkm-ca-cert", DataType: DataTypeConcat},                          // RFC5904
 	{ID: 139, Name: "pkm-config-settings", DataType: DataTypeOctets},                  // RFC5904
 	{ID: 140, Name: "pkm-cryptosuite-list", DataType: DataTypeOctets},                 // RFC5904
 	{ID: 141, Name: "pkm-said", DataType: DataTypeShort},                              // RFC5904 (16-bit SAID)
@@ -931,8 +973,8 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	{ID: 152, Name: "pmip6-visited-hn-prefix", DataType: DataTypeIPv6Prefix},          // RFC6572
 	{ID: 153, Name: "pmip6-home-interface-id", DataType: DataTypeIfID},                // RFC6572
 	{ID: 154, Name: "pmip6-visited-interface-id", DataType: DataTypeIfID},             // RFC6572
-	{ID: 155, Name: "pmip6-home-ipv4-hoa", DataType: DataTypeOctets},                  // RFC6572
-	{ID: 156, Name: "pmip6-visited-ipv4-hoa", DataType: DataTypeOctets},               // RFC6572
+	{ID: 155, Name: "pmip6-home-ipv4-hoa", DataType: DataTypeIPv4Prefix},              // RFC6572
+	{ID: 156, Name: "pmip6-visited-ipv4-hoa", DataType: DataTypeIPv4Prefix},           // RFC6572
 	{ID: 157, Name: "pmip6-home-dhcp4-server-address", DataType: DataTypeIPAddr},      // RFC6572
 	{ID: 158, Name: "pmip6-visited-dhcp4-server-address", DataType: DataTypeIPAddr},   // RFC6572
 	{ID: 159, Name: "pmip6-home-dhcp6-server-address", DataType: DataTypeIPv6Addr},    // RFC6572
@@ -980,7 +1022,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	{ID: 177, Name: "mobility-domain-id", DataType: DataTypeInteger},       // RFC7268
 	{ID: 178, Name: "preauth-timeout", DataType: DataTypeInteger},          // RFC7268
 	{ID: 179, Name: "network-id-name", DataType: DataTypeOctets},           // RFC7268
-	{ID: 180, Name: "eapol-announcement", DataType: DataTypeOctets},        // RFC7268
+	{ID: 180, Name: "eapol-announcement", DataType: DataTypeConcat},        // RFC7268
 	{ID: 181, Name: "wlan-hessid", DataType: DataTypeString},               // RFC7268
 	{ID: 182, Name: "wlan-venue-info", DataType: DataTypeInteger},          // RFC7268
 	{ID: 183, Name: "wlan-venue-language", DataType: DataTypeOctets},       // RFC7268
@@ -998,16 +1040,33 @@ var StandardRFCAttributes = []*AttributeDefinition{
 	{ID: 245, Name: "extended-attribute-5", DataType: DataTypeOctets},      // RFC6929
 	{ID: 246, Name: "extended-attribute-6", DataType: DataTypeOctets},      // RFC6929
 
-	// RFC 7930 extended attributes in the 241.x space. The registered ID packs
-	// the base type (241) and the extended type: (241<<8)|ext.
+	// RFC 7499 and RFC 7930 extended attributes in the 241.x space. The registered
+	// ID packs the base type (241) and the extended type: 241*ExtendedIDShift + ext.
+	{ // RFC7499
+		ID:       241*ExtendedIDShift + 1,
+		Name:     "frag-status",
+		DataType: DataTypeInteger,
+		Extended: true,
+		Values: map[string]uint32{
+			"fragmentation-supported": 1, // RFC7499
+			"more-data-pending":       2, // RFC7499
+			"more-data-request":       3, // RFC7499
+		},
+	},
+	{ // RFC7499
+		ID:       241*ExtendedIDShift + 2,
+		Name:     "proxy-state-length",
+		DataType: DataTypeInteger,
+		Extended: true,
+	},
 	{ // RFC7930
-		ID:       (241 << 8) | 3,
+		ID:       241*ExtendedIDShift + 3,
 		Name:     "response-length",
 		DataType: DataTypeInteger,
 		Extended: true,
 	},
 	{ // RFC7930
-		ID:       (241 << 8) | 4,
+		ID:       241*ExtendedIDShift + 4,
 		Name:     "original-packet-code",
 		DataType: DataTypeInteger,
 		Extended: true,
@@ -1020,6 +1079,7 @@ var StandardRFCAttributes = []*AttributeDefinition{
 			"accounting-status":                  6,
 			"password-request":                   7,
 			"password-accept":                    8,
+			"password-ack":                       8, // RFC3575
 			"password-reject":                    9,
 			"accounting-message":                 10,
 			"access-challenge":                   11,
@@ -1049,4 +1109,333 @@ var StandardRFCAttributes = []*AttributeDefinition{
 			"protocol-error":                     52,
 		},
 	},
+	{ // RFC8045
+		ID:       241*ExtendedIDShift + 5,
+		Name:     "ip-port-limit-info",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ID: 1, Name: "ip-port-limit-info-ip-port-type", DataType: DataTypeInteger},         // RFC8045
+			{ID: 2, Name: "ip-port-limit-info-ip-port-limit", DataType: DataTypeInteger},        // RFC8045
+			{ID: 3, Name: "ip-port-limit-info-ip-port-ext-ipv4-addr", DataType: DataTypeIPAddr}, // RFC8045
+		},
+	},
+	{ // RFC8045
+		ID:       241*ExtendedIDShift + 6,
+		Name:     "ip-port-range",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ID: 1, Name: "ip-port-range-ip-port-type", DataType: DataTypeInteger},                                                                 // RFC8045
+			{ID: 3, Name: "ip-port-range-ip-port-ext-ipv4-addr", DataType: DataTypeIPAddr},                                                         // RFC8045
+			{ID: 8, Name: "ip-port-range-ip-port-alloc", DataType: DataTypeInteger, Values: map[string]uint32{"allocation": 1, "deallocation": 2}}, // RFC8045
+			{ID: 9, Name: "ip-port-range-ip-port-range-start", DataType: DataTypeInteger},                                                          // RFC8045
+			{ID: 10, Name: "ip-port-range-ip-port-range-end", DataType: DataTypeInteger},                                                           // RFC8045
+			{ID: 11, Name: "ip-port-range-ip-port-local-id", DataType: DataTypeOctets},                                                             // RFC8045
+		},
+	},
+	{ // RFC8045
+		ID:       241*ExtendedIDShift + 7,
+		Name:     "ip-port-forwarding-map",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ID: 1, Name: "ip-port-forwarding-map-ip-port-type", DataType: DataTypeInteger},           // RFC8045
+			{ID: 3, Name: "ip-port-forwarding-map-ip-port-ext-ipv4-addr", DataType: DataTypeIPAddr},   // RFC8045
+			{ID: 4, Name: "ip-port-forwarding-map-ip-port-int-ipv4-addr", DataType: DataTypeIPAddr},   // RFC8045
+			{ID: 5, Name: "ip-port-forwarding-map-ip-port-int-ipv6-addr", DataType: DataTypeIPv6Addr}, // RFC8045
+			{ID: 6, Name: "ip-port-forwarding-map-ip-port-int-port", DataType: DataTypeInteger},       // RFC8045
+			{ID: 7, Name: "ip-port-forwarding-map-ip-port-ext-port", DataType: DataTypeInteger},       // RFC8045
+			{ID: 11, Name: "ip-port-forwarding-map-ip-port-local-id", DataType: DataTypeOctets},       // RFC8045
+		},
+	},
+	{ // RFC8559
+		ID:       241*ExtendedIDShift + 8,
+		Name:     "operator-nas-identifier",
+		DataType: DataTypeOctets,
+		Extended: true,
+	},
+	{ // RFC8658
+		ID:       241*ExtendedIDShift + 9,
+		Name:     "softwire46-configuration",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ // RFC8658
+				ID:       1,
+				Name:     "softwire46-configuration-softwire46-map-e",
+				DataType: DataTypeTLV,
+				Children: []*AttributeDefinition{
+					{ // RFC8658
+						ID:       4,
+						Name:     "softwire46-configuration-softwire46-map-e-softwire46-rule-bmr",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 10, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-rule-ipv6-prefix", DataType: DataTypeIPv6Prefix}, // RFC8658
+							{ID: 11, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-rule-ipv4-prefix", DataType: DataTypeIPv4Prefix}, // RFC8658
+							{ID: 12, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-ea-length", DataType: DataTypeInteger},           // RFC8658
+						},
+					},
+					{ // RFC8658
+						ID:       5,
+						Name:     "softwire46-configuration-softwire46-map-e-softwire46-rule-fmr",
+						DataType: DataTypeTLV,
+						Array:    true,
+						Children: []*AttributeDefinition{
+							{ID: 10, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-fmr-rule-ipv6-prefix", DataType: DataTypeIPv6Prefix}, // RFC8658
+							{ID: 11, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-fmr-rule-ipv4-prefix", DataType: DataTypeIPv4Prefix}, // RFC8658
+							{ID: 12, Name: "softwire46-configuration-softwire46-map-e-softwire46-rule-fmr-ea-length", DataType: DataTypeInteger},           // RFC8658
+						},
+					},
+					{ID: 6, Name: "softwire46-configuration-softwire46-map-e-softwire46-br", DataType: DataTypeIPv6Addr, Array: true}, // RFC8658
+					{ // RFC8658
+						ID:       9,
+						Name:     "softwire46-configuration-softwire46-map-e-softwire46-portparams",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 15, Name: "softwire46-configuration-softwire46-map-e-softwire46-portparams-psid-offset", DataType: DataTypeInteger}, // RFC8658
+							{ID: 16, Name: "softwire46-configuration-softwire46-map-e-softwire46-portparams-psid-len", DataType: DataTypeInteger},    // RFC8658
+							{ID: 17, Name: "softwire46-configuration-softwire46-map-e-softwire46-portparams-psid", DataType: DataTypeInteger},        // RFC8658
+						},
+					},
+				},
+			},
+			{ // RFC8658
+				ID:       2,
+				Name:     "softwire46-configuration-softwire46-map-t",
+				DataType: DataTypeTLV,
+				Children: []*AttributeDefinition{
+					{ // RFC8658
+						ID:       4,
+						Name:     "softwire46-configuration-softwire46-map-t-softwire46-rule-bmr",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 10, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-bmr-rule-ipv6-prefix", DataType: DataTypeIPv6Prefix}, // RFC8658
+							{ID: 11, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-bmr-rule-ipv4-prefix", DataType: DataTypeIPv4Prefix}, // RFC8658
+							{ID: 12, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-bmr-ea-length", DataType: DataTypeInteger},           // RFC8658
+						},
+					},
+					{ // RFC8658
+						ID:       5,
+						Name:     "softwire46-configuration-softwire46-map-t-softwire46-rule-fmr",
+						DataType: DataTypeTLV,
+						Array:    true,
+						Children: []*AttributeDefinition{
+							{ID: 10, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-fmr-rule-ipv6-prefix", DataType: DataTypeIPv6Prefix}, // RFC8658
+							{ID: 11, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-fmr-rule-ipv4-prefix", DataType: DataTypeIPv4Prefix}, // RFC8658
+							{ID: 12, Name: "softwire46-configuration-softwire46-map-t-softwire46-rule-fmr-ea-length", DataType: DataTypeInteger},           // RFC8658
+						},
+					},
+					{ID: 7, Name: "softwire46-configuration-softwire46-map-t-softwire46-dmr", DataType: DataTypeIPv6Prefix}, // RFC8658
+					{ // RFC8658
+						ID:       9,
+						Name:     "softwire46-configuration-softwire46-map-t-softwire46-portparams",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 15, Name: "softwire46-configuration-softwire46-map-t-softwire46-portparams-psid-offset", DataType: DataTypeInteger}, // RFC8658
+							{ID: 16, Name: "softwire46-configuration-softwire46-map-t-softwire46-portparams-psid-len", DataType: DataTypeInteger},    // RFC8658
+							{ID: 17, Name: "softwire46-configuration-softwire46-map-t-softwire46-portparams-psid", DataType: DataTypeInteger},        // RFC8658
+						},
+					},
+				},
+			},
+			{ // RFC8658
+				ID:       3,
+				Name:     "softwire46-configuration-softwire46-lightweight-4over6",
+				DataType: DataTypeTLV,
+				Children: []*AttributeDefinition{
+					{ID: 6, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-br", DataType: DataTypeIPv6Addr, Array: true}, // RFC8658
+					{ // RFC8658
+						ID:       8,
+						Name:     "softwire46-configuration-softwire46-lightweight-4over6-softwire46-v4v6bind",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 13, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-v4v6bind-ipv4-address", DataType: DataTypeIPAddr},         // RFC8658
+							{ID: 14, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-v4v6bind-bind-ipv6-prefix", DataType: DataTypeIPv6Prefix}, // RFC8658
+						},
+					},
+					{ // RFC8658
+						ID:       9,
+						Name:     "softwire46-configuration-softwire46-lightweight-4over6-softwire46-portparams",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 15, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-portparams-psid-offset", DataType: DataTypeInteger}, // RFC8658
+							{ID: 16, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-portparams-psid-len", DataType: DataTypeInteger},    // RFC8658
+							{ID: 17, Name: "softwire46-configuration-softwire46-lightweight-4over6-softwire46-portparams-psid", DataType: DataTypeInteger},        // RFC8658
+						},
+					},
+				},
+			},
+		},
+	},
+	{ // RFC8658
+		ID:       241*ExtendedIDShift + 10,
+		Name:     "softwire46-priority",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ // RFC8658
+				ID:       18,
+				Name:     "softwire46-priority-softwire46-option-code",
+				DataType: DataTypeInteger,
+				Array:    true,
+				Values: map[string]uint32{
+					"map-e":              1,   // RFC8658
+					"map-t":              2,   // RFC8658
+					"lightweight-4over6": 3,   // RFC8658
+					"ds-lite":            144, // RFC8658
+				},
+			},
+		},
+	},
+	{ // RFC8658
+		ID:       241*ExtendedIDShift + 11,
+		Name:     "softwire46-multicast",
+		DataType: DataTypeTLV,
+		Extended: true,
+		Children: []*AttributeDefinition{
+			{ID: 19, Name: "softwire46-multicast-asm-prefix64", DataType: DataTypeIPv6Prefix}, // RFC8658
+			{ID: 20, Name: "softwire46-multicast-ssm-prefix64", DataType: DataTypeIPv6Prefix}, // RFC8658
+			{ID: 21, Name: "softwire46-multicast-u-prefix64", DataType: DataTypeIPv6Prefix},   // RFC8658
+		},
+	},
+	{ // RFC10065
+		ID:       241*ExtendedIDShift + 12,
+		Name:     "user-access-group-id",
+		DataType: DataTypeOctets,
+		Extended: true,
+	},
+	{ // RFC7833
+		ID:       245*ExtendedIDShift + 1,
+		Name:     "saml-assertion",
+		DataType: DataTypeString,
+		Extended: true,
+	},
+	{ // RFC7833
+		ID:       245*ExtendedIDShift + 2,
+		Name:     "saml-protocol",
+		DataType: DataTypeString,
+		Extended: true,
+	},
+	{ // RFC9445
+		ID:       245*ExtendedIDShift + 3,
+		Name:     "dhcpv6-options",
+		DataType: DataTypeOctets,
+		Extended: true,
+	},
+	{ // RFC9445
+		ID:       245*ExtendedIDShift + 4,
+		Name:     "dhcpv4-options",
+		DataType: DataTypeOctets,
+		Extended: true,
+	},
+
+	// Vendor-Id 0 is Reserved (IANA enterprise numbers), so these VendorID 0
+	// definitions are the catch-all for EVS that no vendor definition matches.
+	{ // RFC6929
+		ID:         241*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-1",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+	{ // RFC6929
+		ID:         242*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-2",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+	{ // RFC6929
+		ID:         243*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-3",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+	{ // RFC6929
+		ID:         244*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-4",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+	{ // RFC6929
+		ID:         245*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-5",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+	{ // RFC6929
+		ID:         246*ExtendedIDShift + 26,
+		Name:       "extended-vendor-specific-6",
+		DataType:   DataTypeEVS,
+		Extended:   true,
+		VendorID:   0,
+		VendorType: 0,
+	},
+}
+
+// tlvRules holds the mandatory sub-TLVs of TLV attributes and TLV children,
+// keyed by name. EncodeTLV checks the rule of its parent on what it sends.
+var tlvRules = map[string]func(children map[string]any) error{
+	// RFC 8045 Section 3.1.1
+	"ip-port-limit-info": requireTLVChildren("ip-port-limit-info-ip-port-limit"),
+	// RFC 8045 Section 3.1.2: an allocation also carries the range
+	"ip-port-range": allTLVRules(
+		requireTLVChildren("ip-port-range-ip-port-alloc"),
+		func(children map[string]any) error {
+			if children["ip-port-range-ip-port-alloc"] != uint32(1) {
+				return nil
+			}
+			return requireTLVChildren("ip-port-range-ip-port-range-start", "ip-port-range-ip-port-range-end")(children)
+		},
+	),
+	// RFC 8045 Section 3.1.3
+	"ip-port-forwarding-map": allTLVRules(
+		requireTLVChildren("ip-port-forwarding-map-ip-port-int-port", "ip-port-forwarding-map-ip-port-ext-port"),
+		requireOneTLVChild("ip-port-forwarding-map-ip-port-int-ipv4-addr", "ip-port-forwarding-map-ip-port-int-ipv6-addr"),
+	),
+	// RFC 8658 Section 3.1
+	"softwire46-configuration": requireOneTLVChild(
+		"softwire46-configuration-softwire46-map-e",
+		"softwire46-configuration-softwire46-map-t",
+		"softwire46-configuration-softwire46-lightweight-4over6",
+	),
+	// RFC 8658 Section 3.1.2 Table 2
+	"softwire46-configuration-softwire46-map-e": requireTLVChildren(
+		"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr",
+		"softwire46-configuration-softwire46-map-e-softwire46-br",
+	),
+	"softwire46-configuration-softwire46-map-t": requireTLVChildren(
+		"softwire46-configuration-softwire46-map-t-softwire46-rule-bmr",
+		"softwire46-configuration-softwire46-map-t-softwire46-dmr",
+	),
+	"softwire46-configuration-softwire46-lightweight-4over6": requireTLVChildren(
+		"softwire46-configuration-softwire46-lightweight-4over6-softwire46-br",
+		"softwire46-configuration-softwire46-lightweight-4over6-softwire46-v4v6bind",
+	),
+	// RFC 8658 Section 3.1.4.1
+	"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr": requireTLVChildren("softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-rule-ipv6-prefix"),
+	"softwire46-configuration-softwire46-map-e-softwire46-rule-fmr": requireTLVChildren("softwire46-configuration-softwire46-map-e-softwire46-rule-fmr-rule-ipv6-prefix"),
+	"softwire46-configuration-softwire46-map-t-softwire46-rule-bmr": requireTLVChildren("softwire46-configuration-softwire46-map-t-softwire46-rule-bmr-rule-ipv6-prefix"),
+	"softwire46-configuration-softwire46-map-t-softwire46-rule-fmr": requireTLVChildren("softwire46-configuration-softwire46-map-t-softwire46-rule-fmr-rule-ipv6-prefix"),
+	// RFC 8658 Section 3.2
+	"softwire46-priority": requireTLVChildren("softwire46-priority-softwire46-option-code"),
+	// RFC 8658 Section 3.3: SSM also needs the unicast prefix
+	"softwire46-multicast": allTLVRules(
+		requireOneTLVChild("softwire46-multicast-asm-prefix64", "softwire46-multicast-ssm-prefix64"),
+		func(children map[string]any) error {
+			if _, ok := children["softwire46-multicast-ssm-prefix64"]; !ok {
+				return nil
+			}
+			return requireTLVChildren("softwire46-multicast-u-prefix64")(children)
+		},
+	),
 }

@@ -68,6 +68,44 @@ const (
 )
 ```
 
+Two more types come from RFC 8044:
+
+```go
+DataTypeIPv4Prefix DataType = "ipv4prefix"
+DataTypeConcat     DataType = "concat"
+```
+
+`ipv4prefix` is a 6-octet value: a reserved octet, a
+prefix length, and 4 address octets. It accepts a
+`*net.IPNet`, a CIDR string, or a raw 6-octet `[]byte`
+(reserved octet first, for example
+`[]byte{0, 24, 192, 0, 2, 0}`). Decoding yields a
+`*net.IPNet`. `pmip6-home-ipv4-hoa` and
+`pmip6-visited-ipv4-hoa` use it:
+
+```go
+_, n, _ := net.ParseCIDR("192.0.2.0/24")
+req.AddAttributeByName("pmip6-home-ipv4-hoa", n)
+req.AddAttributeByName("pmip6-visited-ipv4-hoa", "198.51.100.0/24")
+
+for _, v := range req.GetAttribute("pmip6-home-ipv4-hoa") {
+    fmt.Println(v.Decoded().(*net.IPNet)) // 192.0.2.0/24
+}
+```
+
+`concat` holds a value longer than 253 octets. The
+library splits it into consecutive attributes on write
+and joins them on read. A run that another attribute
+breaks stays separate. `eap-message` and attributes 137
+(`pkm-ss-cert`), 138 (`pkm-ca-cert`), and 180
+(`eapol-announcement`) use it:
+
+```go
+req.AddAttributeByName("eap-message", make([]byte, 600))
+// one joined value of 600 octets on read
+len(req.GetAttribute("eap-message")) // 1
+```
+
 The container types `tlv`, `struct`, and `evs` describe
 attributes whose value is composed of sub-attributes
 (`Children`). `bits` and `union` are valid only as
@@ -327,6 +365,11 @@ req.AddAttributeByName(
 req.GetAttribute("service-type")[0].String() // "login-user"
 ```
 
+The built-in dictionary names the values IANA has
+assigned, including newer ones such as `nas-port-type`
+`"xpon-passive-optical-network"` and `service-type`
+`"additional-authorization"`.
+
 ## Vendor-Specific Attributes
 
 ### Defining Vendor Attributes
@@ -521,7 +564,174 @@ for _, v := range req.GetAttribute("cisco-example-tlv") {
 
 Child sub-attributes are emitted in ascending child-ID
 order. Unknown child IDs encountered during decoding are
-preserved as raw bytes keyed by their decimal child ID.
+preserved as raw bytes keyed by their decimal child ID,
+or as a `[]any` of raw bytes when the ID repeats.
+`EncodeTLV` accepts the same keys. So a decoded map,
+unknown children included, can be sent again:
+
+```go
+children, err := attrs[0].Children()
+// children["99"] == []byte{0xaa, 0xbb}
+err = resp.AddAttributeByName("cisco-tlv-example", children)
+```
+
+#### Repeated and nested children
+
+A child with `Array: true` holds several values in one
+container instance. You write and read it as a `[]any`,
+in order. A child of type `tlv` nests another level and
+takes a `map[string]any`, recursively. Child names are
+globally unique, so each child is named after its full
+parent name, for example
+`softwire46-configuration-softwire46-map-e-softwire46-br`.
+
+`softwire46-configuration` (RFC 8658) is a real nested
+example. Its MAP-E child holds a Basic Mapping Rule and
+an Array of Border Relay addresses:
+
+```go
+const (
+    mapE = "softwire46-configuration-softwire46-map-e"
+    bmr  = mapE + "-softwire46-rule-bmr"
+)
+
+err := resp.AddAttributeByName("softwire46-configuration", map[string]any{
+    mapE: map[string]any{
+        bmr: map[string]any{
+            bmr + "-rule-ipv6-prefix": "2001:db8::/32",
+            bmr + "-rule-ipv4-prefix": "192.0.2.0/24",
+            bmr + "-ea-length":        uint32(8),
+        },
+        mapE + "-softwire46-br": []any{
+            "2001:db8:1::1", "2001:db8:1::2",
+        },
+    },
+})
+```
+
+#### Flat-key form
+
+`SetAttributes` addresses a child at any depth by its
+flat name, with no nesting. The same attribute as above:
+
+```go
+err := resp.SetAttributes(map[string][]any{
+    bmr + "-rule-ipv6-prefix":  {"2001:db8::/32"},
+    bmr + "-rule-ipv4-prefix":  {"192.0.2.0/24"},
+    bmr + "-ea-length":         {uint32(8)},
+    mapE + "-softwire46-br":    {"2001:db8:1::1", "2001:db8:1::2"},
+})
+```
+
+The flat form follows these rules:
+
+- Any depth is addressed by the child's flat name.
+- A TLV child with several values splits them by
+  position at its nearest `Array` container ancestor.
+  With no such ancestor, it splits them at the top level,
+  where N values make N attribute instances. A child
+  with fewer values is absent from the later instances.
+  This applies to TLV parents only. A struct or EVS child
+  takes exactly one value.
+- An `Array` scalar takes all its values into its single
+  enclosing instance, as `softwire46-br` does above.
+- Passing a key together with one of its own descendant
+  keys is an error.
+
+`softwire46-priority` is a TLV whose only child is an
+Array, so one instance carries every value:
+
+```go
+err := resp.SetAttributes(map[string][]any{
+    "softwire46-priority-softwire46-option-code": {"map-e", "map-t"},
+})
+```
+
+`GetAttributes` expands containers down to the leaves,
+keyed by the flat child names. It returns one value per
+Array element and per instance, in wire order.
+
+Leaves regroup by position in `SetAttributes`, so some
+shapes cannot be carried as leaves. Examples are instances
+that omit a child a later instance has, sparse
+Array-container instances, more than one instance with an
+Array descendant, and more than one struct or EVS
+instance. `GetAttributes` returns such an attribute whole,
+under its own name. Its `Decoded()` value is the raw bytes,
+and its `String()` value is the same bytes as hex.
+`SetAttributes` and `SetAttributesFromStrings` accept both
+forms for a container's own name. So copying a flat map
+into another packet always produces the same attributes:
+
+```go
+flat := req.GetAttributes()
+copied := make(map[string][]any, len(flat))
+for name, values := range flat {
+    for _, v := range values {
+        copied[name] = append(copied[name], v.Decoded())
+    }
+}
+err := resp.SetAttributes(copied)
+// two ip-port-forwarding-map instances, one with an IPv4
+// and one with an IPv6 internal address, arrive under
+// "ip-port-forwarding-map" and are copied unchanged
+```
+
+#### Several instances of one container
+
+Several values for each child of one top-level TLV make
+several instances of it. `ip-port-range` (RFC 8045) with
+two TCP port allocations (an allocation carries
+`IP-Port-Alloc`, `IP-Port-Range-Start` and
+`IP-Port-Range-End`):
+
+```go
+err := resp.SetAttributes(map[string][]any{
+    "ip-port-range-ip-port-type":        {uint32(6), uint32(6)},
+    "ip-port-range-ip-port-alloc":       {"allocation", "allocation"},
+    "ip-port-range-ip-port-range-start": {uint32(1024), uint32(2048)},
+    "ip-port-range-ip-port-range-end":   {uint32(2047), uint32(3071)},
+})
+// len(resp.GetAttribute("ip-port-range")) == 2
+```
+
+#### Mandatory children
+
+When an IANA TLV attribute is missing a sub-TLV its RFC
+makes mandatory, sending it fails. The check runs on what
+would go on the wire, after empty values are dropped:
+
+- `ip-port-limit-info`: IP-Port-Limit (RFC 8045 Section
+  3.1.1).
+- `ip-port-range`: IP-Port-Alloc. An allocation also
+  needs IP-Port-Range-Start and IP-Port-Range-End (RFC
+  8045 Section 3.1.2).
+- `ip-port-forwarding-map`: IP-Port-Int-Port and
+  IP-Port-Ext-Port, plus IP-Port-Int-IPv4-Addr or
+  IP-Port-Int-IPv6-Addr (RFC 8045 Section 3.1.3).
+- `softwire46-configuration`: at least one of MAP-E,
+  MAP-T, and Lightweight 4over6 (RFC 8658 Section 3.1).
+  MAP-E needs a BMR and a BR. MAP-T needs a BMR and the
+  DMR. Lightweight 4over6 needs a BR and the V4V6Bind.
+  Every BMR and FMR needs its Rule-IPv6-Prefix.
+- `softwire46-priority`: at least one option code (RFC
+  8658 Section 3.2).
+- `softwire46-multicast`: ASM-Prefix64 or SSM-Prefix64.
+  SSM-Prefix64 also needs U-Prefix64 (RFC 8658 Section
+  3.3).
+
+```go
+err := resp.AddAttributeByName("ip-port-range", map[string]any{
+    "ip-port-range-ip-port-alloc":       "allocation",
+    "ip-port-range-ip-port-range-start": uint32(1024),
+})
+// ... TLV "ip-port-range": missing required child
+// "ip-port-range-ip-port-range-end"
+```
+
+Raw bytes given for the whole attribute, as a flat copy
+does, are sent unchanged, so a received attribute still
+copies exactly.
 
 ### Struct Attributes
 
@@ -681,9 +891,57 @@ req.AddAttributeByName("evs-example", map[string]any{
 ```
 
 EVS is supported for the short extended base types
-(241-244). RFC 6929 also permits EVS inside long
-extended attributes (245-246); that combination is not
-implemented and is rejected with an error.
+(241-244) and for the long extended base types
+(245-246).
+
+Several vendors can define EVS attributes on the same
+base type. The dictionary keys each definition by base
+type, Vendor-Id, and Vendor-Type, so two definitions on
+`241*ExtendedIDShift + 26` with different `VendorID` or
+`VendorType` values do not collide.
+
+Build a long EVS attribute with `NewLongEVSAttributes`.
+It fragments the value across consecutive attributes.
+Only the first fragment carries the Vendor-Id and
+Vendor-Type header:
+
+```go
+attrs, err := goradius.NewLongEVSAttributes(
+    245, 9, 1, make([]byte, 600),
+)
+// len(attrs) == 3 for a 600 octet value
+for _, a := range attrs {
+    req.AddAttribute(a)
+}
+```
+
+The dictionary also defines `extended-vendor-specific-1`
+through `extended-vendor-specific-6` (extended type 26 on
+base types 241-246, `VendorID` 0). These are catch-alls:
+they list EVS attributes from vendors that have no
+definition. A catch-all value is the raw EVS payload,
+with the 4-octet Vendor-Id and the 1-octet Vendor-Type
+first. `VendorID` and `VendorType` are also set on the
+value. Sending by a catch-all name takes the same
+payload, so an unknown vendor's EVS copies through the
+flat views unchanged:
+
+```go
+// Vendor-Id 311, Vendor-Type 7, value 0xBB
+err := req.AddAttributeByName("extended-vendor-specific-1",
+    []byte{0, 0, 0x01, 0x37, 7, 0xBB})
+```
+
+A payload shorter than the header plus one value octet
+fails:
+
+```go
+err := req.AddAttributeByName("extended-vendor-specific-1",
+    []byte{0, 0, 0x01, 0x37})
+// EVS attribute "extended-vendor-specific-1" is a
+// catch-all: its value must start with the 4-octet
+// Vendor-Id and 1-octet Vendor-Type
+```
 
 ## Built-in Dictionaries
 

@@ -313,6 +313,127 @@ func TestAttributeValueChildrenNonContainer(t *testing.T) {
 	assert.Contains(t, err.Error(), "not a container")
 }
 
+func tlvArrayTestParent() *AttributeDefinition {
+	return &AttributeDefinition{
+		ID:       101,
+		Name:     "test-array-tlv",
+		DataType: DataTypeTLV,
+		Children: []*AttributeDefinition{
+			{ID: 1, Name: "arr-low", DataType: DataTypeInteger},
+			{ID: 2, Name: "arr-mech", DataType: DataTypeInteger, Array: true},
+			{ID: 3, Name: "arr-high", DataType: DataTypeInteger},
+		},
+	}
+}
+
+func TestTLVArrayChildren(t *testing.T) {
+	parent := tlvArrayTestParent()
+
+	t.Run("encode keeps slice order", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{"arr-mech": []any{uint32(3), uint32(1), uint32(144)}})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{2, 6, 0, 0, 0, 3, 2, 6, 0, 0, 0, 1, 2, 6, 0, 0, 0, 144}, out)
+	})
+
+	t.Run("decode to slice in wire order", func(t *testing.T) {
+		got, err := DecodeTLV(parent, []byte{2, 6, 0, 0, 0, 3, 2, 6, 0, 0, 0, 1, 2, 6, 0, 0, 0, 144})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"arr-mech": []any{uint32(3), uint32(1), uint32(144)}}, got)
+	})
+
+	t.Run("non-slice value is one element", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{"arr-mech": uint32(7)})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{2, 6, 0, 0, 0, 7}, out)
+	})
+
+	t.Run("single occurrence decodes to one-element slice", func(t *testing.T) {
+		got, err := DecodeTLV(parent, []byte{2, 6, 0, 0, 0, 7})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"arr-mech": []any{uint32(7)}}, got)
+	})
+
+	t.Run("stable order next to non-array siblings", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{
+			"arr-high": uint32(9),
+			"arr-mech": []any{uint32(3), uint32(1)},
+			"arr-low":  uint32(5),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{
+			1, 6, 0, 0, 0, 5,
+			2, 6, 0, 0, 0, 3,
+			2, 6, 0, 0, 0, 1,
+			3, 6, 0, 0, 0, 9,
+		}, out)
+
+		got, err := DecodeTLV(parent, out)
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{
+			"arr-low":  uint32(5),
+			"arr-mech": []any{uint32(3), uint32(1)},
+			"arr-high": uint32(9),
+		}, got)
+	})
+
+	t.Run("non-array child keeps last-wins decode", func(t *testing.T) {
+		got, err := DecodeTLV(parent, []byte{1, 6, 0, 0, 0, 1, 1, 6, 0, 0, 0, 2})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]any{"arr-low": uint32(2)}, got)
+	})
+
+	t.Run("element error names the child", func(t *testing.T) {
+		_, err := EncodeTLV(parent, map[string]any{"arr-mech": []any{uint32(1), "bad"}})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "arr-mech")
+	})
+}
+
+func BenchmarkEncodeTLVArray(b *testing.B) {
+	parent := tlvArrayTestParent()
+	values := map[string]any{"arr-mech": []any{uint32(3), uint32(1), uint32(144)}}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = EncodeTLV(parent, values)
+	}
+}
+
+func BenchmarkDecodeTLVArray(b *testing.B) {
+	parent := tlvArrayTestParent()
+	data := []byte{2, 6, 0, 0, 0, 3, 2, 6, 0, 0, 0, 1, 2, 6, 0, 0, 0, 144}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = DecodeTLV(parent, data)
+	}
+}
+
+// FuzzTLVArrayRoundTrip checks that a decoded stream survives encode then decode unchanged.
+func FuzzTLVArrayRoundTrip(f *testing.F) {
+	parent := tlvArrayTestParent()
+	for _, seed := range [][]byte{
+		{},
+		{2, 6, 0, 0, 0, 3, 2, 6, 0, 0, 0, 1},
+		{1, 6, 0, 0, 0, 5, 2, 6, 0, 0, 0, 3, 3, 6, 0, 0, 0, 9},
+		{2, 3},
+	} {
+		f.Add(seed)
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		decoded, err := DecodeTLV(parent, data)
+		if err != nil {
+			return
+		}
+		again, err := EncodeTLV(parent, decoded)
+		if err != nil {
+			return
+		}
+		redecoded, err := DecodeTLV(parent, again)
+		require.NoError(t, err)
+		assert.Equal(t, decoded, redecoded)
+	})
+}
+
 func BenchmarkEncodeTLV(b *testing.B) {
 	parent := tlvTestParent()
 	values := map[string]any{
@@ -424,18 +545,19 @@ func TestTLVWireValidity(t *testing.T) {
 		assert.Contains(t, err.Error(), "TLV-Type range")
 	})
 
-	t.Run("empty child value is rejected on encode", func(t *testing.T) {
+	t.Run("empty child value is omitted on encode", func(t *testing.T) {
 		parent := &AttributeDefinition{
 			ID:       101,
 			Name:     "empty-parent",
 			DataType: DataTypeTLV,
 			Children: []*AttributeDefinition{
 				{ID: 1, Name: "empty-child", DataType: DataTypeString},
+				{ID: 2, Name: "kept-child", DataType: DataTypeString},
 			},
 		}
-		_, err := EncodeTLV(parent, map[string]any{"empty-child": ""})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "non-empty")
+		out, err := EncodeTLV(parent, map[string]any{"empty-child": "", "kept-child": "x"})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{2, 3, 'x'}, out)
 	})
 
 	t.Run("header-only sub-attribute is rejected on decode", func(t *testing.T) {
@@ -451,5 +573,367 @@ func TestTLVWireValidity(t *testing.T) {
 		_, err := DecodeTLV(parent, []byte{1, 2})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid TLV sub-attribute length")
+	})
+}
+
+func tlvNestedTestParent() *AttributeDefinition {
+	return &AttributeDefinition{
+		ID:       200,
+		Name:     "nest-top",
+		DataType: DataTypeTLV,
+		Children: []*AttributeDefinition{
+			{ID: 1, Name: "nest-top-name", DataType: DataTypeString},
+			{
+				ID:       2,
+				Name:     "nest-top-mid",
+				DataType: DataTypeTLV,
+				Children: []*AttributeDefinition{
+					{ID: 1, Name: "nest-top-mid-count", DataType: DataTypeInteger},
+					{
+						ID:       2,
+						Name:     "nest-top-mid-leaf",
+						DataType: DataTypeTLV,
+						Children: []*AttributeDefinition{
+							{ID: 1, Name: "nest-top-mid-leaf-val", DataType: DataTypeInteger},
+							{ID: 2, Name: "nest-top-mid-leaf-raw", DataType: DataTypeOctets},
+						},
+					},
+				},
+			},
+			{
+				ID:       3,
+				Name:     "nest-top-item",
+				DataType: DataTypeTLV,
+				Array:    true,
+				Children: []*AttributeDefinition{
+					{ID: 1, Name: "nest-top-item-id", DataType: DataTypeInteger},
+				},
+			},
+		},
+	}
+}
+
+func tlvNestedTestValues() map[string]any {
+	return map[string]any{
+		"nest-top-name": "ab",
+		"nest-top-mid": map[string]any{
+			"nest-top-mid-count": uint32(5),
+			"nest-top-mid-leaf":  map[string]any{"nest-top-mid-leaf-val": uint32(7)},
+		},
+	}
+}
+
+var tlvNestedTestWire = []byte{
+	1, 4, 'a', 'b',
+	2, 16, 1, 6, 0, 0, 0, 5, 2, 8, 1, 6, 0, 0, 0, 7,
+}
+
+func TestTLVNested(t *testing.T) {
+	parent := tlvNestedTestParent()
+
+	t.Run("three levels round-trip with exact bytes", func(t *testing.T) {
+		out, err := EncodeTLV(parent, tlvNestedTestValues())
+		require.NoError(t, err)
+		assert.Equal(t, tlvNestedTestWire, out)
+
+		got, err := DecodeTLV(parent, out)
+		require.NoError(t, err)
+		assert.Equal(t, tlvNestedTestValues(), got)
+	})
+
+	t.Run("array of nested maps", func(t *testing.T) {
+		values := map[string]any{"nest-top-item": []any{
+			map[string]any{"nest-top-item-id": uint32(1)},
+			map[string]any{"nest-top-item-id": uint32(2)},
+		}}
+		out, err := EncodeTLV(parent, values)
+		require.NoError(t, err)
+		assert.Equal(t, []byte{3, 8, 1, 6, 0, 0, 0, 1, 3, 8, 1, 6, 0, 0, 0, 2}, out)
+
+		got, err := DecodeTLV(parent, out)
+		require.NoError(t, err)
+		assert.Equal(t, values, got)
+	})
+
+	t.Run("nested encoding over 253 octets errors", func(t *testing.T) {
+		_, err := EncodeTLV(parent, map[string]any{
+			"nest-top-mid": map[string]any{
+				"nest-top-mid-leaf": map[string]any{"nest-top-mid-leaf-raw": make([]byte, 250)},
+			},
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "nest-top-mid")
+		assert.Contains(t, err.Error(), "exceeds maximum")
+	})
+
+	t.Run("non-map value errors with child name", func(t *testing.T) {
+		_, err := EncodeTLV(parent, map[string]any{"nest-top-mid": "oops"})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "nest-top-mid")
+		assert.Contains(t, err.Error(), "requires map[string]any")
+	})
+
+	t.Run("nested decode error names the child", func(t *testing.T) {
+		_, err := DecodeTLV(parent, []byte{2, 5, 1, 9, 9})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "nest-top-mid")
+		assert.Contains(t, err.Error(), "extends beyond data")
+	})
+}
+
+// TestTLVUnknownChildren covers sub-TLVs the dictionary does not define:
+// DecodeTLV keeps every instance under its decimal TLV-Type, and EncodeTLV
+// writes them back, so a decoded map re-encodes without losing data.
+func TestTLVUnknownChildren(t *testing.T) {
+	parent := tlvTestParent()
+	wire := []byte{1, 3, 'x', 99, 4, 0xAA, 0xBB, 200, 3, 0x01, 99, 3, 0xCC}
+
+	decoded, err := DecodeTLV(parent, wire)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"tlv-string": "x",
+		"99":         []any{[]byte{0xAA, 0xBB}, []byte{0xCC}},
+		"200":        []byte{0x01},
+	}, decoded)
+
+	out, err := EncodeTLV(parent, decoded)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{1, 3, 'x', 99, 4, 0xAA, 0xBB, 99, 3, 0xCC, 200, 3, 0x01}, out)
+
+	for _, tc := range []struct {
+		name   string
+		values map[string]any
+		errMsg string
+	}{
+		{"raw value must be bytes", map[string]any{"99": "x"}, `unknown TLV child "99" for attribute "test-tlv" requires []byte`},
+		{"reserved type", map[string]any{"254": []byte{1}}, `TLV child "254" ID 254 exceeds the one-octet TLV-Type range`},
+		{"non-numeric unknown name", map[string]any{"nope": []byte{1}}, `unknown TLV child "nope" for attribute "test-tlv"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := EncodeTLV(parent, tc.values)
+			require.EqualError(t, err, tc.errMsg)
+		})
+	}
+
+	t.Run("packet copy keeps unknown children", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{tlvTestParent()}))
+		src := NewPacketWithDictionary(CodeAccessAccept, 1, dict)
+		src.AddAttribute(NewAttribute(100, wire))
+		vals := src.GetAttribute("test-tlv")
+		require.Len(t, vals, 1)
+		children, err := vals[0].Children()
+		require.NoError(t, err)
+
+		dst := NewPacketWithDictionary(CodeAccessAccept, 1, dict)
+		require.NoError(t, dst.AddAttributeByName("test-tlv", children))
+		assert.Equal(t, []*Attribute{{Type: 100, Length: 15, Value: out}}, dst.Attributes)
+	})
+}
+
+// TestTLVEmptyNestedOmitted covers RFC 6929 Section 2.3 (TLV-Length is 3-255,
+// so a TLV value carries at least one octet) at every depth: an empty leaf is
+// omitted, a container left with no children is omitted from its parent, and
+// an attribute left with no children is not sent.
+func TestTLVEmptyNestedOmitted(t *testing.T) {
+	parent := tlvNestedTestParent()
+
+	t.Run("empty leaves and emptied containers drop out", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{
+			"nest-top-name": "",
+			"nest-top-mid": map[string]any{
+				"nest-top-mid-count": uint32(5),
+				"nest-top-mid-leaf":  map[string]any{"nest-top-mid-leaf-raw": []byte{}},
+			},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{2, 8, 1, 6, 0, 0, 0, 5}, out)
+	})
+
+	t.Run("empty array elements drop out", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{"nest-top-item": []any{
+			map[string]any{},
+			map[string]any{"nest-top-item-id": uint32(2)},
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, []byte{3, 8, 1, 6, 0, 0, 0, 2}, out)
+	})
+
+	t.Run("all empty encodes to nothing", func(t *testing.T) {
+		out, err := EncodeTLV(parent, map[string]any{
+			"nest-top-name": "",
+			"nest-top-mid": map[string]any{
+				"nest-top-mid-leaf": map[string]any{"nest-top-mid-leaf-raw": []byte{}},
+			},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("attribute left empty is not sent", func(t *testing.T) {
+		dict := NewDictionary()
+		require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{tlvNestedTestParent()}))
+		pkt := NewPacketWithDictionary(CodeAccessAccept, 1, dict)
+		require.NoError(t, pkt.AddAttributeByName("nest-top", map[string]any{
+			"nest-top-mid": map[string]any{"nest-top-mid-leaf": map[string]any{}},
+		}))
+		require.NoError(t, pkt.SetAttributes(map[string][]any{
+			"nest-top-name":         {""},
+			"nest-top-mid-leaf-raw": {[]byte{}},
+		}))
+		assert.Empty(t, pkt.Attributes)
+	})
+
+	// RFC 8045 Section 3.1.2: an allocation carries IP-Port-Alloc,
+	// IP-Port-Range-Start and IP-Port-Range-End; IP-Port-Local-Id is optional.
+	t.Run("IANA ip-port-range allocation drops an empty Local-Id", func(t *testing.T) {
+		dict, err := NewDefault()
+		require.NoError(t, err)
+		pkt := NewPacketWithDictionary(CodeAccessAccept, 1, dict)
+		require.NoError(t, pkt.SetAttributes(map[string][]any{
+			"ip-port-range-ip-port-alloc":       {"allocation"},
+			"ip-port-range-ip-port-range-start": {uint32(1024)},
+			"ip-port-range-ip-port-range-end":   {uint32(2047)},
+			"ip-port-range-ip-port-local-id":    {[]byte{}},
+		}))
+		want := []byte{
+			6,
+			8, 6, 0, 0, 0, 1,
+			9, 6, 0, 0, 0x04, 0x00,
+			10, 6, 0, 0, 0x07, 0xFF,
+		}
+		assert.Equal(t, []*Attribute{{Type: 241, Length: 21, Value: want}}, pkt.Attributes)
+	})
+}
+
+func TestPacketTLVNested(t *testing.T) {
+	dict := NewDictionary()
+	require.NoError(t, dict.AddStandardAttributes([]*AttributeDefinition{tlvNestedTestParent()}))
+
+	pkt := NewPacketWithDictionary(CodeAccessAccept, 1, dict)
+	require.NoError(t, pkt.AddAttributeByName("nest-top", tlvNestedTestValues()))
+
+	raw, err := pkt.Encode()
+	require.NoError(t, err)
+
+	decoded, err := Decode(raw)
+	require.NoError(t, err)
+	decoded.Dict = dict
+
+	attrs := decoded.GetAttribute("nest-top")
+	require.Len(t, attrs, 1)
+	assert.Equal(t, tlvNestedTestWire, attrs[0].Value)
+
+	children, err := attrs[0].Children()
+	require.NoError(t, err)
+	assert.Equal(t, tlvNestedTestValues(), children)
+}
+
+func BenchmarkEncodeTLVNested(b *testing.B) {
+	parent := tlvNestedTestParent()
+	values := tlvNestedTestValues()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = EncodeTLV(parent, values)
+	}
+}
+
+func BenchmarkDecodeTLVNested(b *testing.B) {
+	parent := tlvNestedTestParent()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = DecodeTLV(parent, tlvNestedTestWire)
+	}
+}
+
+func FuzzTLVNestedRoundTrip(f *testing.F) {
+	parent := tlvNestedTestParent()
+	f.Add(tlvNestedTestWire)
+	f.Add([]byte{})
+	f.Add([]byte{3, 8, 1, 6, 0, 0, 0, 1, 3, 8, 1, 6, 0, 0, 0, 2})
+	f.Add([]byte{1, 4, 'a', 'b', 99, 3, 1, 200, 4, 1, 2, 99, 3, 2})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		decoded, err := DecodeTLV(parent, data)
+		if err != nil {
+			return
+		}
+		again, err := EncodeTLV(parent, decoded)
+		if err != nil {
+			return
+		}
+		redecoded, err := DecodeTLV(parent, again)
+		require.NoError(t, err)
+		assert.Equal(t, decoded, redecoded)
+	})
+}
+
+// requiredChildrenParents are the IANA TLV attributes with mandatory sub-TLVs.
+var requiredChildrenParents = []string{
+	"ip-port-limit-info",
+	"ip-port-range",
+	"ip-port-forwarding-map",
+	"softwire46-configuration",
+	"softwire46-priority",
+	"softwire46-multicast",
+}
+
+func BenchmarkEncodeTLVRequiredChildren(b *testing.B) {
+	dict, err := NewDefault()
+	require.NoError(b, err)
+	def, ok := dict.LookupStandardByName("softwire46-configuration")
+	require.True(b, ok)
+	values := map[string]any{
+		"softwire46-configuration-softwire46-map-e": map[string]any{
+			"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr": map[string]any{
+				"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-rule-ipv6-prefix": "2001:db8::/32",
+				"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-rule-ipv4-prefix": "192.0.2.0/24",
+				"softwire46-configuration-softwire46-map-e-softwire46-rule-bmr-ea-length":        uint32(16),
+			},
+			"softwire46-configuration-softwire46-map-e-softwire46-br": []any{"2001:db8::1"},
+		},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, _ = EncodeTLV(def, values)
+	}
+}
+
+// FuzzEncodeTLVRequiredChildren re-encodes decoded IANA TLVs with mandatory
+// sub-TLVs: encoding fails only on a missing mandatory child or a reserved
+// TLV-Type, and what it sends decodes to the same map and satisfies the rule.
+func FuzzEncodeTLVRequiredChildren(f *testing.F) {
+	f.Add(uint8(1), []byte{8, 6, 0, 0, 0, 1, 9, 6, 0, 0, 4, 0, 10, 6, 0, 0, 7, 255})
+	f.Add(uint8(1), []byte{8, 6, 0, 0, 0, 1})
+	f.Add(uint8(2), []byte{6, 6, 0, 0, 0, 80, 7, 6, 0, 0, 0x1F, 0x90})
+	f.Add(uint8(5), []byte{20, 8, 0, 96, 0xff, 0x3e, 0, 0})
+	f.Add(uint8(3), []byte{1, 2})
+	dict, err := NewDefault()
+	require.NoError(f, err)
+
+	f.Fuzz(func(t *testing.T, sel uint8, data []byte) {
+		def, ok := dict.LookupStandardByName(requiredChildrenParents[int(sel)%len(requiredChildrenParents)])
+		require.True(t, ok)
+		decoded, err := DecodeTLV(def, data)
+		if err != nil {
+			return
+		}
+		out, err := EncodeTLV(def, decoded)
+		if err != nil {
+			msg := err.Error()
+			assert.True(t,
+				strings.Contains(msg, "missing required child") ||
+					strings.Contains(msg, "requires one of") ||
+					strings.Contains(msg, "TLV-Type range"),
+				"unexpected error: %v", err)
+			return
+		}
+		if len(out) == 0 {
+			return
+		}
+		sent, err := DecodeTLV(def, out)
+		require.NoError(t, err)
+		assert.Equal(t, decoded, sent)
+		assert.NoError(t, tlvRules[def.Name](sent))
 	})
 }

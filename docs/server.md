@@ -234,7 +234,7 @@ err := resp.SetAttributes(map[string][]any{
 A `name:tag` key replaces only the instances carrying
 that tag. Container members (struct, TLV, and EVS
 children) are addressed by their own flat child name
-and are grouped into one container instance.
+and are grouped into their parent container; a TLV child with several values makes several instances (see dictionary.md).
 
 ### AddAttribute and AddAttributes
 

@@ -274,6 +274,10 @@ func (c *Client) verifyResponse(req *Packet, respData []byte) (*Packet, error) {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
+	if !respPkt.Code.IsReply() {
+		return nil, fmt.Errorf("response code %s is not a reply", respPkt.Code)
+	}
+
 	// Verify response identifier matches request identifier (RFC 2865)
 	if respPkt.Identifier != req.Identifier {
 		return nil, fmt.Errorf("response identifier mismatch: expected %d, got %d", req.Identifier, respPkt.Identifier)

@@ -647,6 +647,20 @@ func TestClientAcceptsAccountingResponseWithoutMessageAuthenticator(t *testing.T
 	assert.Equal(t, CodeAccountingResponse, resp.Code)
 }
 
+func TestClientRejectsNonReplyCode(t *testing.T) {
+	secret := []byte("testing123")
+	req := NewPacket(CodeAccountingRequest, 7)
+
+	resp := NewPacket(CodePasswordAck, req.Identifier)
+	resp.SetAuthenticator(resp.CalculateResponseAuthenticator(secret, req.Authenticator))
+	respData, err := resp.Encode()
+	require.NoError(t, err)
+
+	client := &Client{secret: secret}
+	_, err = client.verifyResponse(req, respData)
+	require.EqualError(t, err, "response code password-ack is not a reply")
+}
+
 func TestClientLegacyMessageAuthenticatorMode(t *testing.T) {
 	// Devices that predate RFC 2869 neither expect nor send
 	// Message-Authenticator. The default client must reject such an
